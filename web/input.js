@@ -23,14 +23,16 @@ export function face(dx, dy, r) {
   const x = dx / r, y = dy / r;
   if (Math.hypot(x, y) < 0.22) return 0;
   const d = FACE.map(([k, bx, by]) => [k, Math.hypot(x - bx, y - by)]).sort((a, b) => a[1] - b[1]);
-  if (d[0][1] > 0.75) return 0;
+  if (d[0][1] > 0.9) return 0;
   return d[1][1] - d[0][1] < 0.2 ? d[0][0] | d[1][0] : d[0][0];
 }
 
 const inside = (r, x, y, slop = 0) => x >= r.x - slop && x < r.x + r.w + slop && y >= r.y - slop && y < r.y + r.h + slop;
+// How far past its edge a control still responds: thumbs drift. Never for the touchscreen.
+const slop = (r) => (r.kind === 'dpad' || r.kind === 'face' ? r.w * 0.12 : r.kind === 'screen' ? 0 : 6);
 
 // regions: [{ name, kind: 'key'|'dpad'|'face'|'screen'|'hold'|'button', key?, x, y, w, h }] in
-// priority order (controls drawn over a screen come first).
+// priority order: where regions (with their slop) overlap, the first one wins.
 // pointers: [{ x, y, start }] where `start` is the name of the region the touch began on.
 //
 // Rules: a touch that began on the touchscreen is the stylus (clamped to the screen, never a
@@ -49,7 +51,7 @@ export function computeInput(pointers, regions) {
       if (start.kind === 'hold') held.add(start.name);
       continue;
     }
-    const r = regions.find((r) => (r.kind === 'key' || r.kind === 'dpad' || r.kind === 'face') && inside(r, p.x, p.y, r.kind === 'key' ? 6 : 0));
+    const r = regions.find((r) => (r.kind === 'key' || r.kind === 'dpad' || r.kind === 'face') && inside(r, p.x, p.y, slop(r)));
     if (!r) continue;
     const cx = r.x + r.w / 2, cy = r.y + r.h / 2, rad = Math.min(r.w, r.h) / 2;
     keys |= r.kind === 'key' ? r.key : r.kind === 'dpad' ? dpad(p.x - cx, p.y - cy, rad) : face(p.x - cx, p.y - cy, rad);
@@ -58,7 +60,7 @@ export function computeInput(pointers, regions) {
 }
 
 export function regionAt(regions, x, y) {
-  return regions.find((r) => inside(r, x, y, r.kind === 'key' || r.kind === 'button' || r.kind === 'hold' ? 6 : 0))?.name ?? null;
+  return regions.find((r) => inside(r, x, y, slop(r)))?.name ?? null;
 }
 
 // Keyboard (Bluetooth keyboards, desktop testing). Values are KEY bits.
