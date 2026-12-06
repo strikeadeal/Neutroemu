@@ -155,4 +155,24 @@ impl<E: cpu::Engine> Emu<E> {
         self.spi.tsc.clear_y_pos();
         self.spi.tsc.set_pen_down(false, &mut self.input.status);
     }
+
+    /// Neutroemu addition: the hinge switch (EXTKEYIN bit 7). Opening the lid raises the ARM7
+    /// "lid opened" IRQ, which is what wakes a game that went to sleep when the lid closed.
+    pub fn set_lid_closed(&mut self, closed: bool) {
+        if self.input.status.lid_closed() == closed {
+            return;
+        }
+        self.input.status.set_lid_closed(closed);
+        if !closed {
+            let requested = self.arm7.irqs.requested();
+            self.arm7.irqs.write_requested(
+                cpu::arm7::IrqFlags(requested.0).with_lid_opened(true),
+                &mut self.arm7.schedule,
+            );
+        }
+    }
+
+    pub fn lid_closed(&self) -> bool {
+        self.input.status.lid_closed()
+    }
 }

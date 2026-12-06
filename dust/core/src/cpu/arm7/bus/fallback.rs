@@ -881,7 +881,9 @@ pub fn write_8<A: AccessType, E: Engine>(emu: &mut Emu<E>, addr: u32, value: u8)
                             emu.arm7.irqs.halt(&mut emu.arm7.schedule);
                         }
                         _ => {
-                            todo!("Sleep mode switch");
+                            // Neutroemu patch: sleep mode isn't emulated; approximate it with halt,
+                            // which wakes on the IRQs the game enabled (lid opened, keypad, RTC).
+                            emu.arm7.irqs.halt(&mut emu.arm7.schedule);
                         }
                     },
 

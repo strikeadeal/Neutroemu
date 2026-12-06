@@ -980,5 +980,6 @@ pub fn stm<
 }
 
 pub fn pld(_emu: &mut Emu<Interpreter>, _instr: u32) {
-    todo!("pld");
+    // Neutroemu patch: PLD is only a cache preload hint; treat it as a no-op instead of panicking
+    // (compiler-generated memcpy routines in some games use it).
 }

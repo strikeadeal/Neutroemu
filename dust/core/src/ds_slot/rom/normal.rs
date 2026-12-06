@@ -108,7 +108,10 @@ impl super::RomDevice for Normal {
             let Some(secure_area) = self.contents.secure_area_mut() else {
                 return Ok(());
             };
-            if secure_area.read_le::<u64>(0) != 0xE7FF_DEFF_E7FF_DEFF {
+            // Neutroemu patch: devkitPro homebrew uses the retail ARM9 layout but leaves the secure
+            // area zero-filled; that can't be encrypted data, so it needs no BIOS to decrypt.
+            let first = secure_area.read_le::<u64>(0);
+            if first != 0xE7FF_DEFF_E7FF_DEFF && first != 0 {
                 let Some(key_buf) = self.key_buf.as_ref() else {
                     return Err(());
                 };
