@@ -99,5 +99,6 @@ tests. See DECISIONS.md sections 1 and 3.
 - **Files and sharing.** The file picker, "Save to Files" through the iOS share sheet, and
   storage persistence are iOS-specific. In WebKit here the export falls back to a download.
 - **Bluetooth controllers.** The Gamepad API mapping is unit-tested; no controller was paired.
-- **GitHub Actions.** The workflow's steps were run here one by one, but the workflow itself
-  hasn't run on GitHub yet. The first push to `main` will be its first run.
+- **The deploy itself.** The workflow has run on GitHub for this branch: build, Rust, unit and
+  end-to-end tests all passed, and the benchmark there measured the stress cart at 2.1× real
+  time. The deploy job only runs on `main` and hasn't run yet.
