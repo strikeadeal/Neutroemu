@@ -23,9 +23,10 @@ html, body {
   overscroll-behavior: none;
 }
 
-/* Height is set from JS to the measured screen size (see fitViewport in app.js): in standalone
-   mode with a translucent status bar iOS can report a viewport shorter than the screen. */
-#app { position: fixed; left: 0; top: 0; width: 100vw; height: 100vh; overflow: hidden; }
+/* Exactly the area iOS shows the page. In the installed app iOS sometimes shows it shorter than
+   the screen (by the status bar's height) and paints the rest in the page's background colour,
+   which is why the player uses that same colour. See applyLayout in app.js. */
+#app { position: fixed; inset: 0; overflow: hidden; }
 
 #safe-probe {
   position: absolute; visibility: hidden; pointer-events: none;
@@ -97,7 +98,7 @@ button { font: inherit; color: inherit; }
 /* ---------------------------------------------------------------- player */
 
 #player {
-  position: absolute; inset: 0; background: #12161f;
+  position: absolute; inset: 0; background: var(--shell);
   touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
 }
 #player canvas { position: absolute; image-rendering: pixelated; background: #000; }
@@ -157,12 +158,15 @@ button { font: inherit; color: inherit; }
 /* ---------------------------------------------------------------- sheets */
 
 #sheet {
-  margin: auto auto 0; width: min(100%, 560px); max-height: 86%; border: 0; padding: 0;
+  margin: auto auto 0; width: min(100%, 560px); max-height: calc(var(--app-h, 100vh) * 0.86); border: 0; padding: 0;
   border-radius: 22px 22px 0 0; background: var(--panel); color: var(--ink);
+  overflow-y: auto; overscroll-behavior: contain;
 }
 #sheet::backdrop { background: rgba(5, 7, 12, 0.6); }
-@media (orientation: landscape) { #sheet { margin: auto; border-radius: 22px; max-height: 92%; } }
-.sheet-body { padding: 18px 18px calc(env(safe-area-inset-bottom) + 18px); overflow-y: auto; max-height: inherit; }
+@media (orientation: landscape) { #sheet { margin: auto; border-radius: 22px; max-height: calc(var(--app-h, 100vh) * 0.92); } }
+/* No percentage heights inside the sheet: iOS resolved one as 0 and the menu collapsed to a
+   71 pt strip showing one option at a time. The sheet itself scrolls, capped in pixels. */
+.sheet-body { padding: 18px 18px calc(env(safe-area-inset-bottom) + 18px); }
 .sheet-body h2 { font: 700 21px/1.2 var(--round); margin: 2px 4px 12px; }
 .sheet-body p { color: var(--muted); margin: 0 4px 14px; font-size: 15px; }
 .sheet-body .group { display: grid; gap: 2px; margin-bottom: 14px; }

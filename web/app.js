@@ -48,10 +48,10 @@ function openSheet(title, parts, onClose = null) {
   sheetBody.replaceChildren(h('h2', {}, title), ...parts);
   onSheetClose = onClose;
   if (!sheet.open) sheet.showModal();
-  sheetBody.scrollTop = 0;
+  sheet.scrollTop = 0;
 }
 const closeSheet = () => sheet.open && sheet.close();
-sheet.addEventListener('close', () => { const f = onSheetClose; onSheetClose = null; f?.(); });
+sheet.addEventListener('close', () => { const f = onSheetClose; onSheetClose = null; applyLayout(); f?.(); });
 sheet.addEventListener('click', (e) => { if (e.target === sheet) closeSheet(); });
 
 const group = (...rows) => h('div', { class: 'group' }, ...rows);
@@ -118,22 +118,12 @@ function applySettings() {
 
 // ------------------------------------------------------------------------------- viewport
 
-// In the installed app with a translucent status bar, iOS can report innerHeight shorter than
-// the screen while the page really spans all of it, leaving a dead strip. When installed on a
-// phone, size the root to the physical screen in the current orientation instead.
-function fitViewport() {
-  let w = innerWidth, hgt = innerHeight;
-  const standalone = navigator.standalone || matchMedia('(display-mode: standalone)').matches;
-  const a = Math.min(screen.width, screen.height), b = Math.max(screen.width, screen.height);
-  if (standalone && a < 600) {
-    const portrait = hgt >= w;
-    w = Math.max(w, portrait ? a : b);
-    hgt = Math.max(hgt, portrait ? b : a);
-  }
-  app.style.width = `${w}px`;
-  app.style.height = `${hgt}px`;
-  applyLayout();
-}
+// #app is exactly the area iOS shows (CSS inset: 0), and everything is laid out inside it. In the
+// installed app iOS sometimes shows the page shorter than the screen, by the status bar's height,
+// until something makes it re-measure. The first version sized the app to the physical screen
+// then, which put the bottom controls out of sight (seen on an iPhone). So: lay out in what's
+// visible, re-measure on every event that can change it, and let the strip iOS paints below match
+// the background.
 
 function insets() {
   const cs = getComputedStyle($('#safe-probe'));
@@ -144,6 +134,7 @@ let regions = [];
 const place = (el, r) => Object.assign(el.style, { left: `${r.x}px`, top: `${r.y}px`, width: `${r.w}px`, height: `${r.h}px` });
 
 function applyLayout() {
+  app.style.setProperty('--app-h', `${app.clientHeight}px`); // caps the sheet's height
   if (player.hidden) return;
   const L = computeLayout(app.clientWidth, app.clientHeight, insets(), { mode: settings.landscape, swap: settings.swap });
   place(topCanvas, L.top);
@@ -159,10 +150,11 @@ function applyLayout() {
   ];
 }
 
-addEventListener('resize', fitViewport);
-addEventListener('orientationchange', () => { fitViewport(); setTimeout(fitViewport, 350); }); // iOS reports stale sizes at first
-visualViewport?.addEventListener('resize', fitViewport);
-addEventListener('pageshow', fitViewport);
+new ResizeObserver(applyLayout).observe(app); // any change in the area iOS shows
+// Rotating 180° swaps the safe-area insets without a size change; iOS also reports stale sizes
+// at first, hence the second look.
+addEventListener('orientationchange', () => { applyLayout(); setTimeout(applyLayout, 350); });
+addEventListener('pageshow', applyLayout);
 
 // ------------------------------------------------------------------------------- worker
 
@@ -416,7 +408,7 @@ async function play(g, { fresh = false } = {}) {
   library.hidden = true;
   player.hidden = false;
   closeSheet();
-  fitViewport();
+  applyLayout();
   status('Loading…');
   try {
     if (fresh) await db.del('states', [g.id, 0]);
@@ -483,7 +475,7 @@ async function exitGame() {
 // Backgrounding, locking the phone, a call, the app switcher: pause and persist immediately.
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) pausePlay(true);
-  else if (!current) checkForUpdate();
+  else { applyLayout(); if (!current) checkForUpdate(); }
 });
 addEventListener('pagehide', () => pausePlay(true));
 addEventListener('blur', () => { if (playing) releaseAllInput(); }); // e.g. Control Centre: no stuck keys
@@ -793,7 +785,7 @@ function settingsSheet() {
         row('Back up all saves', 'One file with every game’s save', backupAll),
         row('Restore from a backup file', 'Your current saves are kept under Earlier saves', restoreBackup),
       ),
-      h('p', {}, `Neutroemu ${VERSION}. Built on Dust by kelpsyberry, GPL-3.0. Screen ${app.clientWidth}×${app.clientHeight}, safe area ${ins.t}/${ins.r}/${ins.b}/${ins.l}, ${navigator.standalone ? 'installed' : 'in Safari'}.`),
+      h('p', {}, `Neutroemu ${VERSION}. Built on Dust by kelpsyberry, GPL-3.0. Screen ${app.clientWidth}×${app.clientHeight} shown of ${screen.width}×${screen.height}, safe area ${ins.t}/${ins.r}/${ins.b}/${ins.l}, ${navigator.standalone ? 'installed' : 'in Safari'}.`),
     ]);
   });
 }
@@ -871,7 +863,6 @@ async function registerSW() {
   settings = { ...DEFAULTS, ...(await db.get('kv', 'settings')) };
   call('init', { version: VERSION }).catch((e) => toast(`Emulator failed to start: ${e.message}`, 8000));
   applySettings();
-  fitViewport();
   const standalone = navigator.standalone || matchMedia('(display-mode: standalone)').matches;
   $('#install-hint').hidden = standalone || !/iPhone|iPad/.test(navigator.userAgent);
   await renderLibrary();
