@@ -399,6 +399,7 @@ async function biosFiles() {
 async function play(g, { fresh = false } = {}) {
   if (current) return;
   ensureAudio();
+  g = (await db.get('games', g.id)) || g; // the caller's copy can predate an options change
   const bios = await biosFiles();
   if (g.encrypted && !bios.bios7) return askForBios(g);
   current = g;
@@ -458,6 +459,7 @@ async function pausePlay(overlay) {
 }
 
 async function exitGame() {
+  onSheetClose = null; // the menu's close handler would resume the game we're leaving
   closeSheet();
   await pausePlay(false);
   if (ffOn) toggleFastForward(false);
@@ -574,6 +576,7 @@ function gameOptions(g) {
   const typeSel = h('select', { 'aria-label': 'Save type', onchange: async (e) => {
     g = { ...g, saveType: Number(e.target.value) };
     await db.put('games', g);
+    await db.del('states', [g.id, 0]); // the resume point holds the old save chip
     toast('Save type changed. It applies next time the game starts.');
   } }, h('option', { value: -1 }, 'Automatic'), ...SAVE_TYPES.map((t, i) => h('option', { value: i }, t.name)));
   typeSel.value = String(g.saveType ?? -1);
@@ -821,7 +824,10 @@ let swReg = null, reloadOnUpdate = false;
 const launchedAt = Date.now();
 function checkForUpdate() {
   if (!swReg || current) return;
-  if (swReg.waiting && navigator.serviceWorker.controller) {
+  // An update is a new worker waiting behind a running one. (On a first visit the only worker
+  // briefly shows as waiting with none active: treating that as an update reloaded the page
+  // while the player was adding their first game.)
+  if (swReg.waiting && swReg.active) {
     if (Date.now() - launchedAt < 8000 && !sheet.open) applyUpdate();
     else $('#update').hidden = false;
   } else swReg.update().catch(() => {});
@@ -861,5 +867,5 @@ async function registerSW() {
   $('#install-hint').hidden = standalone || !/iPhone|iPad/.test(navigator.userAgent);
   await renderLibrary();
   registerSW().catch(() => {});
-  window.neutro = { db, call, state: () => ({ current, playing, lastStats, audioStats, regions }) }; // for tests and debugging
+  window.neutro = { version: VERSION, db, call, state: () => ({ current, playing, lastStats, audioStats, regions }) }; // for tests and debugging
 })();

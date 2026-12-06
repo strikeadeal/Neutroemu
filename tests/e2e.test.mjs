@@ -1,0 +1,453 @@
+// End-to-end tests in WebKit (Playwright's build of Safari's engine) with iPhone emulation,
+// against the built site served under /Neutroemu/ like GitHub Pages. They drive the GPL test
+// cartridge (testcart/) and read its status panel back from the framebuffer.
+//
+// Needs: scripts/build.sh and testcart/build.sh run first. Run: npm run test:e2e
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execSync } from 'node:child_process';
+import { webkit, devices } from 'playwright';
+import { serve } from './serve.mjs';
+
+const ROOT = path.resolve(import.meta.dirname, '..');
+const CART = path.join(ROOT, 'testcart/build/testcart.nds');
+const URL_ = 'http://localhost:8126/Neutroemu/';
+const PHONE = devices['iPhone 13'];
+const T = { timeout: 60_000 }; // per test, so one hang can't stall the run
+
+let siteDir = path.join(ROOT, 'site');
+const server = await serve(8126, () => siteDir);
+test.after(() => { server.closeAllConnections(); server.close(); });
+
+// ------------------------------------------------------------------ helpers
+
+function watchErrors(page) {
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
+  page.on('console', (m) => { if (m.type() === 'error') errors.push(`console: ${m.text()}`); });
+  return errors;
+}
+
+async function open(ctx) {
+  const page = await ctx.newPage();
+  const errors = watchErrors(page);
+  page.loads = 0;
+  page.on('load', () => page.loads++);
+  await page.goto(URL_);
+  await page.waitForFunction(() => window.neutro);
+  return { page, errors };
+}
+
+// Frame rate over the last second, once the worker has reported one.
+const fps = (page) => until(page, () => page.evaluate(() => window.neutro.state().lastStats.fps), 'a frame-rate report');
+const state = (page) => page.evaluate(() => { const s = window.neutro.state(); return { name: s.current?.name, id: s.current?.id, playing: s.playing }; });
+
+// Starts playing whatever is loading: taps "Tap to start" if audio needed a gesture.
+async function untilPlaying(page) {
+  await page.waitForFunction(() => window.neutro.state().playing || !document.querySelector('#paused').hidden, null, { timeout: 15_000 })
+    .catch(async (e) => assert.fail(`game didn't start (${e.message.split('\n')[0]}); app: ${await diagnose(page)}`));
+  if (await page.isVisible('#paused')) await page.click('#paused');
+  await page.waitForFunction(() => window.neutro.state().playing);
+  // The cart ignores input until it has booted and drawn its panel, like a real game.
+  // Its "save loaded" box is drawn (grey or green, not background) just before its input loop.
+  await until(page, async () => { const [r, g] = await pixel(page, 'bottom', 16, 64); return g > 0x10 || r > 0x10; }, 'the cart to boot');
+}
+
+async function addCart(page) {
+  await page.setInputFiles('#add-file', CART);
+  await untilPlaying(page);
+}
+
+// Reads [r, g, b] at each [screen, x, y] of the current frame, in the page (frames are big).
+function pixels(page, ...pts) {
+  return page.evaluate(async (pts) => {
+    const f = await window.neutro.call('screenshot');
+    return pts.map(([s, x, y]) => [...f[s].slice((y * 256 + x) * 4, (y * 256 + x) * 4 + 3)]);
+  }, pts);
+}
+const pixel = async (page, s, x, y) => (await pixels(page, [s, x, y]))[0];
+// Distinct colours and a checksum of the top screen (the cart's moving 3D scene).
+function topScreen(page) {
+  return page.evaluate(async () => {
+    const { top } = await window.neutro.call('screenshot');
+    const colours = new Set();
+    let sum = 0;
+    for (let i = 0; i < top.length; i += 4) { const c = (top[i] << 16) | (top[i + 1] << 8) | top[i + 2]; colours.add(c); sum = (sum * 31 + c) >>> 0; }
+    return { colours: colours.size, sum };
+  });
+}
+const isLit = ([r, g, b]) => !(r === g && g === b && (r === 0x41 || r === 0x10)); // panel: unlit grey / background
+const keyBox = (i) => ['bottom', 8 + i * 20 + 8, 16];
+const boxLit = async (page, i) => isLit(await pixel(page, ...keyBox(i)));
+const counterBits = async (page) => (await pixels(page, ...[0, 1, 2, 3].map((i) => ['bottom', 8 + i * 15 + 6, 38]))).map(isLit);
+const loadedBox = async (page) => isLit(await pixel(page, 'bottom', 16, 64));
+
+// Runs fn with a fresh browser, always closing it.
+async function withBrowser(fn) {
+  const b = await webkit.launch();
+  try { return await fn(b); } finally { await b.close(); }
+}
+
+async function until(page, fn, what, ms = 5000) {
+  const t0 = Date.now();
+  for (;;) {
+    const v = await fn();
+    if (v) return v;
+    if (Date.now() - t0 > ms) assert.fail(`timed out waiting for ${what}; app: ${await diagnose(page)}`);
+    await page.waitForTimeout(50);
+  }
+}
+
+async function diagnose(page) {
+  return page.evaluate(async () => {
+    const s = window.neutro.state(), saves = await window.neutro.db.all('saves');
+    const f = await window.neutro.call('screenshot').catch(() => null);
+    const counter = f && [0, 1, 2, 3].map((i) => f.bottom[(38 * 256 + 8 + i * 15 + 6) * 4 + 1] > 200 ? 1 : 0).join('');
+    return JSON.stringify({ playing: s.playing, paused: !document.querySelector('#paused').hidden, sheet: document.querySelector('#sheet').open, toast: document.querySelector('#toast').textContent, stats: s.lastStats, saves: saves.map((v) => [...v.data.slice(0, 8)]), counterBits: counter });
+  }).catch((e) => e.message);
+}
+
+// Centre of a control region, in page coordinates.
+async function region(page, name) {
+  return page.evaluate((n) => { const r = window.neutro.state().regions.find((r) => r.name === n); return { x: r.x + r.w / 2, y: r.y + r.h / 2, r: Math.min(r.w, r.h) / 2, w: r.w, h: r.h, left: r.x, top: r.y }; }, name);
+}
+
+async function savedCounter(page, id) {
+  return page.evaluate(async (id) => {
+    const s = await window.neutro.db.get('saves', id);
+    if (!s || String.fromCharCode(...s.data.slice(0, 4)) !== 'NXTC') return null;
+    return new DataView(s.data.buffer, s.data.byteOffset).getUint32(4, true);
+  }, id);
+}
+
+async function menu(page, label) {
+  const m = await region(page, 'menu');
+  await page.mouse.click(m.x, m.y);
+  await page.waitForSelector('#sheet[open]');
+  if (label) await page.click(`#sheet .row:has-text("${label}")`);
+}
+
+// The cart's save type isn't in the game database: choose EEPROM 8 KB in its options.
+async function chooseSaveType(page) {
+  await menu(page, 'Exit to library');
+  await page.waitForSelector('#library:not([hidden]) .game');
+  await page.click('.game .more');
+  await page.selectOption('#sheet select', '2');
+  await page.keyboard.press('Escape');
+  await page.click('.game .play');
+  await untilPlaying(page);
+}
+
+async function pressA(page, times = 1) {
+  for (let i = 0; i < times; i++) {
+    await page.keyboard.down('KeyX');
+    await page.waitForTimeout(120);
+    await page.keyboard.up('KeyX');
+    await page.waitForTimeout(120);
+  }
+}
+
+// ------------------------------------------------------------------ tests
+
+test('loads a game from a file, keeps it, and runs it at full speed', T, () => withBrowser(async (b) => {
+  const ctx = await b.newContext({ ...PHONE });
+  const { page, errors } = await open(ctx);
+  assert.ok(await page.isVisible('#empty'), 'empty library invites adding a game');
+  await addCart(page);
+  assert.equal((await state(page)).name, 'NEUTROTEST');
+  assert.equal(page.loads, 1, 'the first visit never reloads itself (it did, as the offline cache took over)');
+  await page.waitForTimeout(1500);
+  const f = await fps(page);
+  assert.ok(f > 55 && f < 65, `paced at ~60 fps (got ${f})`);
+  assert.ok((await topScreen(page)).colours > 3, 'top screen shows the 3D scene');
+  assert.deepEqual(await pixel(page, 'bottom', 200, 150), [16, 16, 16], 'bottom screen shows the status panel');
+
+  // The game was stored: a fresh page lists it and starts it without picking the file again.
+  const again = await open(ctx);
+  await again.page.click('.game .play');
+  await untilPlaying(again.page);
+  assert.equal((await state(again.page)).name, 'NEUTROTEST');
+  assert.deepEqual([...errors, ...again.errors], []);
+}));
+
+test('rejects a file that is not a DS game, with an explanation', T, () => withBrowser(async (b) => {
+  const { page, errors } = await open(await b.newContext({ ...PHONE }));
+  const junk = path.join(os.tmpdir(), 'not-a-game.nds');
+  fs.writeFileSync(junk, Buffer.alloc(4096, 7));
+  await page.setInputFiles('#add-file', junk);
+  await page.waitForSelector('#toast.show');
+  assert.match(await page.textContent('#toast'), /isn’t a DS game/);
+  assert.equal(await page.locator('.game').count(), 0);
+  assert.deepEqual(errors, []);
+}));
+
+test('touch controls, sliding, the touchscreen and the keyboard reach the game', T, () => withBrowser(async (b) => {
+  const { page, errors } = await open(await b.newContext({ ...PHONE }));
+  await addCart(page);
+
+  // A on the face cluster (A is the right-hand button).
+  const face = await region(page, 'face');
+  await page.mouse.move(face.x + face.r * 0.62, face.y);
+  await page.mouse.down();
+  await until(page, () => boxLit(page, 0), 'A pressed');
+  // Slide without lifting onto the d-pad's up arm: A releases, Up presses.
+  const dpad = await region(page, 'dpad');
+  await page.mouse.move(dpad.x, dpad.y - dpad.r * 0.6, { steps: 8 });
+  await until(page, async () => (await boxLit(page, 6)) && !(await boxLit(page, 0)), 'slid to Up');
+  await page.mouse.up();
+  await until(page, async () => !(await boxLit(page, 6)), 'Up released');
+
+  // Shoulder button.
+  const l = await region(page, 'L');
+  await page.mouse.move(l.x, l.y);
+  await page.mouse.down();
+  await until(page, () => boxLit(page, 9), 'L pressed');
+  await page.mouse.up();
+
+  // X is read through the ARM7 (keyboard S = DS X).
+  await page.keyboard.down('KeyS');
+  await until(page, () => boxLit(page, 10), 'X pressed');
+  await page.keyboard.up('KeyS');
+
+  // Touchscreen: DS pixel (120, 150) gets the cart's yellow marker.
+  const scr = await region(page, 'touch');
+  await page.mouse.move(scr.left + ((120 + 0.5) / 256) * scr.w, scr.top + ((150 + 0.5) / 192) * scr.h);
+  await page.mouse.down();
+  await until(page, async () => { const [r, g, bl] = await pixel(page, 'bottom', 120, 150); return r > 240 && g > 240 && bl < 16; }, 'touch marker');
+  await page.mouse.up();
+  assert.deepEqual(errors, []);
+}));
+
+test('controls still work after rotating and after leaving and re-entering a game', T, () => withBrowser(async (b) => {
+  const { page, errors } = await open(await b.newContext({ ...PHONE }));
+  await addCart(page);
+  await page.setViewportSize({ width: 844, height: 390 }); // rotate to landscape
+  await page.waitForTimeout(500);
+  await menu(page, 'Exit to library');
+  await page.click('.game .play');
+  await untilPlaying(page);
+  const face = await region(page, 'face');
+  await page.mouse.move(face.x + face.r * 0.62, face.y);
+  await page.mouse.down();
+  await until(page, () => boxLit(page, 0), 'A pressed in landscape');
+  await page.mouse.up();
+  await page.setViewportSize({ width: 390, height: 844 }); // and back
+  await page.waitForTimeout(500);
+  const dpad = await region(page, 'dpad');
+  await page.mouse.move(dpad.x, dpad.y - dpad.r * 0.6);
+  await page.mouse.down();
+  await until(page, () => boxLit(page, 6), 'Up pressed in portrait');
+  await page.mouse.up();
+  assert.deepEqual(errors, []);
+}));
+
+test('in-game saves are written within seconds and survive the app being killed, even with an older resume point', T, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'neutro-profile-'));
+  let ctx = await webkit.launchPersistentContext(dir, { ...PHONE });
+  try {
+    let { page, errors } = await open(ctx);
+    await addCart(page);
+    await chooseSaveType(page);
+    const { id } = await state(page);
+    // Leave and come back: this writes a resume point holding the save as it is now (counter 0).
+    await menu(page, 'Exit to library');
+    await page.click('.game .play');
+    await untilPlaying(page);
+    await pressA(page, 3);
+    // Written by the worker on its own schedule: no pause, backgrounding or exit needed.
+    await until(page, async () => (await savedCounter(page, id)) === 3, 'save written', 4000);
+    assert.deepEqual(errors, []);
+
+    // Kill every WebKit process of this profile (UI, network/storage, web content) with SIGKILL.
+    const ps = execSync('ps -eo pid,ppid,args').toString().trim().split('\n').slice(1).map((l) => l.trim().match(/^(\d+)\s+(\d+)\s+(.*)$/));
+    const tree = new Set(ps.filter((m) => m[3].includes(dir)).map((m) => +m[1]));
+    for (let grew = true; grew;) { grew = false; for (const m of ps) if (tree.has(+m[2]) && !tree.has(+m[1])) { tree.add(+m[1]); grew = true; } }
+    assert.ok(tree.size >= 3, 'found the browser processes');
+    for (const p of tree) try { process.kill(p, 'SIGKILL'); } catch {}
+    await new Promise((r) => setTimeout(r, 500));
+    await ctx.close().catch(() => {});
+
+    ctx = await webkit.launchPersistentContext(dir, { ...PHONE });
+    ({ page, errors } = await open(ctx));
+    assert.equal(await savedCounter(page, id), 3, 'save on disk after the kill');
+    await page.click('.game .play');
+    await untilPlaying(page);
+    await page.waitForTimeout(300);
+    // The resume point is now older than the save: it must be dropped for a cold boot from the save.
+    assert.ok(await loadedBox(page), 'cold-booted and found its save');
+    assert.deepEqual(await counterBits(page), [true, true, false, false], 'counter 3, not the resume point’s 0');
+    await pressA(page);
+    await until(page, async () => (await savedCounter(page, id)) === 4, 'keeps saving after restart');
+    assert.deepEqual(errors, []);
+  } finally {
+    await ctx.close().catch(() => {});
+  }
+});
+
+test('backgrounding pauses, writes the save and a resume point, and resumes cleanly', T, () => withBrowser(async (b) => {
+  const { page, errors } = await open(await b.newContext({ ...PHONE }));
+  await addCart(page);
+  await chooseSaveType(page);
+  const { id } = await state(page);
+  await pressA(page, 2);
+  const setHidden = (hidden) => page.evaluate((h) => {
+    Object.defineProperty(document, 'hidden', { value: h, configurable: true });
+    Object.defineProperty(document, 'visibilityState', { value: h ? 'hidden' : 'visible', configurable: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+  }, hidden);
+  await setHidden(true);
+  await until(page, async () => !(await state(page)).playing, 'paused');
+  await until(page, () => page.evaluate((id) => window.neutro.db.get('states', [id, 0]).then(Boolean), id), 'resume point written');
+  assert.equal(await savedCounter(page, id), 2);
+  const before = await topScreen(page);
+  await page.waitForTimeout(400);
+  assert.deepEqual(await topScreen(page), before, 'emulation stopped while hidden');
+
+  await setHidden(false);
+  assert.ok(await page.isVisible('#paused'), 'shows Tap to continue');
+  await page.click('#paused');
+  await page.waitForFunction(() => window.neutro.state().playing);
+  await page.waitForTimeout(300);
+  assert.notDeepEqual(await topScreen(page), before, 'running again');
+  await pressA(page);
+  await until(page, async () => (await savedCounter(page, id)) === 3, 'saving continues after resume');
+
+  // Leaving and coming back resumes exactly where we were.
+  await menu(page, 'Exit to library');
+  await page.click('.game .play');
+  await untilPlaying(page);
+  await page.waitForTimeout(200);
+  assert.deepEqual(await counterBits(page), [true, true, false, false]);
+  assert.deepEqual(errors, []);
+}));
+
+test('savestates: save, change, load restores the game and its save; old save kept', T, () => withBrowser(async (b) => {
+  const { page, errors } = await open(await b.newContext({ ...PHONE }));
+  await addCart(page);
+  await chooseSaveType(page);
+  const { id } = await state(page);
+  await pressA(page);
+  await menu(page, 'Save state');
+  await page.click('#sheet .row:has-text("Slot 1")');
+  await page.waitForFunction(() => !document.querySelector('#sheet').open && window.neutro.state().playing);
+  await pressA(page, 2);
+  await until(page, async () => (await savedCounter(page, id)) === 3, 'counter 3');
+  await menu(page, 'Load state');
+  await page.click('#sheet .row:has-text("Slot 1")');
+  await page.waitForFunction(() => !document.querySelector('#sheet').open && window.neutro.state().playing);
+  await until(page, async () => (await savedCounter(page, id)) === 1, 'save rolled back with the state');
+  assert.deepEqual(await counterBits(page), [true, false, false, false]);
+  const backups = await page.evaluate((id) => window.neutro.db.keys('backups', window.neutro.db.forGame(id)).then((k) => k.length), id);
+  assert.ok(backups >= 1, 'previous save kept under Earlier saves');
+  assert.deepEqual(errors, []);
+}));
+
+test('saves export to a file and restore from it', T, () => withBrowser(async (b) => {
+  const { page, errors } = await open(await b.newContext({ ...PHONE, acceptDownloads: true }));
+  await addCart(page);
+  await chooseSaveType(page);
+  const { id } = await state(page);
+  await pressA(page, 3);
+  await until(page, async () => (await savedCounter(page, id)) === 3, 'save written');
+  await menu(page, 'Exit to library');
+  await page.waitForSelector('#library:not([hidden])');
+
+  // Back up all saves (Settings), as a file.
+  await page.click('#settings-btn');
+  await page.click('#sheet .row:has-text("Back up all saves")');
+  const [dl] = await Promise.all([page.waitForEvent('download'), page.click('#sheet .row:has-text("Save to Files")')]);
+  const file = path.join(os.tmpdir(), dl.suggestedFilename());
+  await dl.saveAs(file);
+  const backup = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.equal(backup.format, 'neutroemu-backup');
+  assert.equal(backup.saves.length, 1);
+
+  // Lose the save, then restore it from the file.
+  await page.evaluate((id) => window.neutro.db.del('saves', id), id);
+  await page.click('#settings-btn');
+  const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.click('#sheet .row:has-text("Restore from a backup file")')]);
+  await chooser.setFiles(file);
+  await until(page, async () => (await savedCounter(page, id)) === 3, 'restored');
+
+  // Single-game export is a raw .sav other emulators read.
+  await page.click('.game .more');
+  await page.click('#sheet .row:has-text("Export save file")');
+  const [dl2] = await Promise.all([page.waitForEvent('download'), page.click('#sheet .row:has-text("Save to Files")')]);
+  const sav = path.join(os.tmpdir(), 'cart.sav');
+  await dl2.saveAs(sav);
+  const bytes = fs.readFileSync(sav);
+  assert.equal(bytes.length, 0x2000);
+  assert.equal(bytes.subarray(0, 4).toString(), 'NXTC');
+
+  // ...and imports back.
+  await page.evaluate((id) => window.neutro.db.del('saves', id), id);
+  await page.click('.game .more');
+  const [chooser2] = await Promise.all([page.waitForEvent('filechooser'), page.click('#sheet .row:has-text("Import save file")')]);
+  await chooser2.setFiles(sav);
+  await until(page, async () => (await savedCounter(page, id)) === 3, 'imported');
+  assert.deepEqual(errors, []);
+}));
+
+test('works offline after the first launch, including starting a stored game', T, () => withBrowser(async (b) => {
+  const ctx = await b.newContext({ ...PHONE });
+  const { page, errors } = await open(ctx);
+  await page.evaluate(() => navigator.serviceWorker.ready);
+  await addCart(page);
+  await menu(page, 'Exit to library');
+  await page.waitForFunction(() => !!navigator.serviceWorker.controller);
+
+  const saved = siteDir;
+  siteDir = null; // the server now refuses every request: nothing can come from the network
+  try {
+    const off = await open(ctx);
+    await off.page.click('.game .play');
+    await untilPlaying(off.page);
+    assert.ok((await fps(off.page)) > 50, 'runs offline');
+    // The browser's own update check for sw.js fails offline and logs that; nothing else may.
+    assert.deepEqual([...errors, ...off.errors].filter((e) => !/Failed to load resource/.test(e)), []);
+  } finally {
+    siteDir = saved;
+  }
+}));
+
+test('an update installs in the background and is applied only outside a game', T, () => withBrowser(async (b) => {
+  // Version 2: the same build with a different version stamp.
+  const v2 = fs.mkdtempSync(path.join(os.tmpdir(), 'neutro-v2-'));
+  fs.cpSync(siteDir, v2, { recursive: true });
+  const v1Version = fs.readFileSync(path.join(siteDir, 'sw.js'), 'utf8').match(/const VERSION = '(\w+)'/)[1];
+  for (const f of ['sw.js', 'app.js']) {
+    const p = path.join(v2, f);
+    fs.writeFileSync(p, fs.readFileSync(p, 'utf8').replaceAll(v1Version, 'v2test00000'));
+  }
+
+  const { page, errors } = await open(await b.newContext({ ...PHONE }));
+  await page.evaluate(() => navigator.serviceWorker.ready);
+  await page.waitForFunction(() => !!navigator.serviceWorker.controller);
+  await page.waitForTimeout(8500); // past the launch window where updates apply automatically
+  await addCart(page);
+  await page.evaluate(() => { window.sameDocument = true; });
+
+  const v1 = siteDir;
+  siteDir = v2; // "push" a new version
+  try {
+    await page.evaluate(() => navigator.serviceWorker.getRegistration().then((r) => r.update()));
+    await page.waitForFunction(() => navigator.serviceWorker.getRegistration().then((r) => !!r.waiting), null, { timeout: 20_000 });
+    await page.waitForTimeout(1500);
+    assert.equal(await page.evaluate(() => window.sameDocument), true, 'no reload during play');
+    assert.equal((await state(page)).playing, true, 'still playing');
+    assert.equal(await page.evaluate(() => window.neutro.version), v1Version);
+
+    await menu(page, 'Exit to library');
+    await page.waitForSelector('#update:not([hidden])');
+    await Promise.all([page.waitForEvent('load'), page.click('#update')]);
+    await page.waitForFunction(() => window.neutro);
+    assert.equal(await page.evaluate(() => window.neutro.version), 'v2test00000', 'running the new version');
+    assert.equal(await page.locator('.game').count(), 1, 'library and game kept across the update');
+    assert.deepEqual(errors, []);
+  } finally {
+    siteDir = v1;
+  }
+}));

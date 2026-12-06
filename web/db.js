@@ -21,6 +21,9 @@ export function open() {
     req.onsuccess = () => {
       // Another tab/version upgrading the schema: let it, reopen next time.
       req.result.onversionchange = () => { req.result.close(); dbp = undefined; };
+      // WebKit can drop the connection (its storage process restarted; on iOS often after time
+      // in the background). Open a new one next time.
+      req.result.onclose = () => { dbp = undefined; };
       resolve(req.result);
     };
     req.onerror = () => reject(req.error);
@@ -29,16 +32,23 @@ export function open() {
 
 // Resolves when the transaction has committed (not merely when the request succeeded), so
 // "saved" really means on disk.
-async function tx(stores, mode, fn) {
+// If the connection was lost, reconnects and retries once (every operation here is safe to repeat).
+async function tx(stores, mode, fn, retry = true) {
   const db = await open();
-  return new Promise((resolve, reject) => {
-    const t = db.transaction(stores, mode);
-    let result;
-    const r = fn(t);
-    if (r) r.onsuccess = () => { result = r.result; };
-    t.oncomplete = () => resolve(result);
-    t.onerror = t.onabort = () => reject(t.error || r?.error || new Error('Storage error'));
-  });
+  try {
+    return await new Promise((resolve, reject) => {
+      const t = db.transaction(stores, mode);
+      let result;
+      const r = fn(t);
+      if (r) r.onsuccess = () => { result = r.result; };
+      t.oncomplete = () => resolve(result);
+      t.onerror = t.onabort = () => reject(t.error || r?.error || new Error('Storage error'));
+    });
+  } catch (e) {
+    if (!retry || !['InvalidStateError', 'UnknownError'].includes(e?.name)) throw e;
+    if (dbp && (await dbp.catch(() => null)) === db) dbp = undefined;
+    return tx(stores, mode, fn, false);
+  }
 }
 
 export const get = (store, key) => tx(store, 'readonly', (t) => t.objectStore(store).get(key));

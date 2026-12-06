@@ -86,12 +86,14 @@ async function load({ id, saveType, resume, bios, code }) {
   const clock = await db.get('kv', `clock:${id}`);
   if (clock) x.nx_set_clock_offset(clock);
 
+  // The resume point embeds the save from when it was made. If the game saved again after
+  // that (and the app was then killed before the next pause), resuming would bring the older
+  // save back, so only resume when the two match byte for byte; otherwise cold-boot.
   let resumed = false;
   if (resume) {
     const st = await db.get('states', [id, 0]);
-    if (st) resumed = loadStateBytes(st.data);
-    if (!resumed && st) {
-      // Incompatible (e.g. made by an older core): drop it and cold-boot with the save instead.
+    if (st && stateSaveMatches(st.data, save?.data)) resumed = loadStateBytes(st.data);
+    if (st && !resumed) {
       await db.del('states', [id, 0]);
       return load({ id, saveType, resume: false, bios, code });
     }
@@ -105,10 +107,16 @@ function setupScreens() {
   img = [0, 1].map((i) => new ImageData(new Uint8ClampedArray(mem(), x.nx_framebuffer() + i * 256 * 192 * 4, 256 * 192 * 4), 256, 192));
 }
 
+// The framebuffer views, re-created when wasm memory has grown (which detaches the old ones).
+function screens() {
+  if (img[0]?.data.buffer !== mem() || img[0].data.byteLength === 0) setupScreens();
+  return img;
+}
+
 function draw() {
-  if (img[0]?.data.buffer !== mem() || img[0].data.byteLength === 0) setupScreens(); // memory grew
-  ctx[0]?.putImageData(img[0], 0, 0);
-  ctx[1]?.putImageData(img[1], 0, 0);
+  const [a, b] = screens();
+  ctx[0]?.putImageData(a, 0, 0);
+  ctx[1]?.putImageData(b, 0, 0);
 }
 
 function frame() {
@@ -131,7 +139,7 @@ function frame() {
 
 function loop() {
   timer = 0;
-  if (!running) return;
+  if (!running || !x) return;
   const now = performance.now();
   if (now - next > 200) next = now; // stalled or just resumed: don't try to catch up
   let ran = 0;
@@ -184,6 +192,12 @@ function flushSave() {
   return saving;
 }
 
+// Savestate layout (core/src/lib.rs): [u32 LE save length][save bytes][Dust state].
+function stateSaveMatches(state, save = new Uint8Array(0)) {
+  const len = new DataView(state.buffer, state.byteOffset, 4).getUint32(0, true);
+  return len === save.length && db.sameBytes(state.subarray(4, 4 + len), save);
+}
+
 function stateBytes() {
   const len = x.nx_state_save();
   if (!len) throw new Error('The emulator couldn’t create a savestate.');
@@ -203,7 +217,7 @@ function loadStateBytes(data) {
 
 async function thumbnail() {
   const c = new OffscreenCanvas(256, 192);
-  c.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(img[0].data), 256, 192), 0, 0);
+  c.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(screens()[0].data), 256, 192), 0, 0);
   return new Uint8Array(await (await c.convertToBlob({ type: 'image/png' })).arrayBuffer());
 }
 
@@ -243,6 +257,7 @@ const handlers = {
   async suspend() {
     stop();
     if (!x || !game) return;
+    firstDirty = 1; // always write the save with the resume point, so they match (see load)
     await flushSave();
     await saveState(0);
   },
@@ -260,7 +275,9 @@ const handlers = {
     draw();
   },
   async screenshot() {
-    return { top: new Uint8ClampedArray(img[0].data), bottom: new Uint8ClampedArray(img[1].data) };
+    if (!x) throw new Error('No game is running.');
+    const [a, b] = screens();
+    return { top: new Uint8ClampedArray(a.data), bottom: new Uint8ClampedArray(b.data) };
   },
   async exit() {
     await handlers.suspend();
