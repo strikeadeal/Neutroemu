@@ -41,7 +41,7 @@ unit tests and 10 end-to-end tests pass.
 | Loads a game from a file | The file is checked, stored and started in a few taps; the first visit doesn't reload itself; ~60 fps; both screens drawn; a new page lists the game and starts it without the file |
 | Rejects a non-DS file | Clear message, nothing stored |
 | Touch controls | A on the face buttons; sliding from A to the d-pad releases A and presses Up; L; the keyboard; the touchscreen position reaches the game exactly |
-| Rotation and re-entry | Controls work after rotating to landscape, leaving and re-entering a game, and rotating back |
+| Rotation and re-entry | Six rotations, then both on-page screens are still drawn; controls work in landscape, after leaving and re-entering a game, and after rotating back |
 | Saves survive a kill | The save is written during play with no pause or exit; every browser process is then killed with `SIGKILL`; after a restart the save is intact, the older resume point is discarded, and the game keeps saving |
 | Backgrounding | Hiding the page pauses emulation (frames stop changing), writes the save and resume point; returning shows "Tap to continue", resumes, keeps saving; leaving and coming back resumes exactly |
 | Savestates | Save, change, load: the game and its in-game save roll back; the replaced save is kept under Earlier saves |
@@ -67,12 +67,18 @@ Speed and audio in the app, WebKit, 20 s per program (`npm run bench`):
 
 | Program | fps | Emulation time per frame | Headroom | Underruns |
 | --- | --- | --- | --- | --- |
-| testcart (3D scene, saves, tone) | 59.8 | 2.8 ms | 5.9× | 0 |
-| testcart-stress (worst case: 1,800 textured alpha triangles, both CPUs flat out) | 59.9 | 10.3 ms | 1.6× | 0 |
-| DSPONG (libnds homebrew game) | 59.9 | 1.6 ms | 10× | 0 |
-| rockwrestler (hardware test ROM) | 59.8 | 2.8 ms | 6.0× | 1 |
+| testcart (3D scene, saves, tone) | 59.8 | 3.0 ms | 5.6× | 0 |
+| testcart-stress (worst case: 1,800 textured alpha triangles, both CPUs flat out) | 59.8 | 11.5 ms | 1.45× | 0 |
+| DSPONG (libnds homebrew game) | 59.9 | 1.9 ms | 8.6× | 0 |
+| rockwrestler (hardware test ROM) | 59.8 | 2.9 ms | 5.8× | 0 |
 
-The server core is an Intel Xeon at 2.1 GHz. Accuracy: rockwrestler passes 23/23 hardware
+The server core is an Intel Xeon at 2.1 GHz.
+
+**Stability.** The first version drew from the worker into transferred canvases. In WebKit
+that crashed the page intermittently (after 28 s to 3 minutes of the stress cart) and quickly
+when the screen rotated. Rotating every 2 seconds crashed it after 8 and 20 rotations. Drawing
+now happens on the page: 60 rotations and a 4-minute stress-cart soak ran without a crash. See
+DECISIONS.md section 3. Long sessions on the phone are still worth watching (item 2 above). Accuracy: rockwrestler passes 23/23 hardware
 tests. See DECISIONS.md sections 1 and 3.
 
 ## Not verifiable here (needs your iPhone)

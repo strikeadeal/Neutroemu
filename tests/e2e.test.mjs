@@ -221,9 +221,19 @@ test('touch controls, sliding, the touchscreen and the keyboard reach the game',
   assert.deepEqual(errors, []);
 }));
 
+// What the player actually sees: a pixel of the on-page canvas (not the emulator's framebuffer).
+const shown = (page, id, x, y) => page.evaluate(([id, x, y]) => [...document.getElementById(id).getContext('2d').getImageData(x, y, 1, 1).data.slice(0, 3)], [id, x, y]);
+
 test('controls still work after rotating and after leaving and re-entering a game', T, () => withBrowser(async (b) => {
   const { page, errors } = await open(await b.newContext({ ...PHONE }));
   await addCart(page);
+  // Rotating repeatedly once crashed WebKit's web process (drawing via transferControlToOffscreen).
+  for (let i = 0; i < 6; i++) {
+    await page.setViewportSize(i % 2 ? { width: 390, height: 844 } : { width: 844, height: 390 });
+    await page.waitForTimeout(400);
+  }
+  assert.deepEqual(await shown(page, 'bottom', 200, 150), [16, 16, 16], 'bottom screen still drawn');
+  assert.ok((await shown(page, 'top', 0, 0)).some((v) => v), 'top screen still drawn');
   await page.setViewportSize({ width: 844, height: 390 }); // rotate to landscape
   await page.waitForTimeout(500);
   await menu(page, 'Exit to library');

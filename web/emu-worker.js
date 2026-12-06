@@ -1,7 +1,7 @@
-// Emulator worker: owns the wasm core, paces frames, draws both screens straight into
-// OffscreenCanvases, streams audio to the AudioWorklet over a MessagePort, and persists the
-// cartridge save and savestates to IndexedDB itself, so none of this can stall the page's
-// controls (and none of it depends on the page staying responsive).
+// Emulator worker: owns the wasm core, paces frames, hands finished frames to the page,
+// streams audio to the AudioWorklet over a MessagePort, and persists the cartridge save and
+// savestates to IndexedDB itself, so none of this can stall the page's controls (and none of
+// it depends on the page staying responsive).
 
 import * as db from './db.js';
 
@@ -13,7 +13,13 @@ let module; // compiled once; a fresh instance per game frees the previous game'
 let x = null; // current instance exports
 let panic = '';
 let game = null; // { id, coreVersion }
-let ctx = [], img = [], audioPort = null;
+let img = [], audioPort = null;
+// Two frame buffers ping-pong between worker and page. Each is sent to the page and comes back
+// once drawn; if both are out (the page is busy), the frame isn't shown. Memory stays bounded.
+// (Drawing from here into canvases transferred with transferControlToOffscreen crashed
+// WebKit's web process when the canvases were resized, e.g. on rotation: seen in WebKit 26.6.)
+const FRAME_BYTES = 256 * 384 * 4;
+const frameBufs = [new ArrayBuffer(FRAME_BYTES), new ArrayBuffer(FRAME_BYTES)];
 let running = false, fast = 1, timer = 0, next = 0;
 let keys = 0, touch = -1;
 let firstDirty = 0, lastDirty = 0, saving = Promise.resolve();
@@ -114,9 +120,10 @@ function screens() {
 }
 
 function draw() {
-  const [a, b] = screens();
-  ctx[0]?.putImageData(a, 0, 0);
-  ctx[1]?.putImageData(b, 0, 0);
+  const buf = frameBufs.pop();
+  if (!buf) return;
+  new Uint8Array(buf).set(new Uint8Array(mem(), x.nx_framebuffer(), FRAME_BYTES));
+  post({ type: 'frame', buf }, [buf]);
 }
 
 function frame() {
@@ -238,13 +245,11 @@ async function crashed(e) {
 }
 
 const handlers = {
-  async init({ canvases, version }) {
+  async init({ version }) {
     self.CORE_VERSION = version;
-    // Not { alpha: false }: with it, WebKit showed the first canvas's image in both (seen in
-    // WebKit 26.6). The framebuffer is opaque anyway.
-    ctx = canvases.map((c) => c.getContext('2d'));
     await modReady;
   },
+  frameBack({ buf }) { frameBufs.push(buf); },
   audio({ port }) { audioPort = port; },
   async load(m) { return load(m); },
   run({ on }) { on ? start() : stop(); },

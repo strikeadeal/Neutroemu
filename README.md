@@ -96,10 +96,11 @@ the phone; you can set a different date and time per game in its options.
 
 ## Supported devices
 
-- **Needs iOS 16.4 or later** (for drawing from a background thread). Older iOS shows a message
+- **Needs iOS 16.4 or later** (the release that brought the web features it relies on, such as
+  canvases in workers for savestate thumbnails; older iOS is untested). Older iOS shows a message
   instead of the library.
 - **Full speed target: iPhone 12 and later** (A14 chip or newer). On the test server the
-  heaviest 3D test ran at 1.6–2× real time; iPhone 12 and later are faster than that server
+  heaviest 3D test ran at 1.45–2× real time; iPhone 12 and later are faster than that server
   per core. *This is an estimate: no iPhone was available to measure. See
   [VERIFICATION.md](VERIFICATION.md).*
 - iPhone XS/XR and 11 (A12/A13): expected to be full speed for most games, with possible slow

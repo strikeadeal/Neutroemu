@@ -152,11 +152,20 @@ from the in-game save, which is stored separately and never affected.
 
 - `emu-worker.js` owns the wasm instance. It paces frames with `setTimeout` against the DS's
   59.83 Hz, catches up by at most 4 frames, and resynchronises after a stall instead of
-  fast-forwarding. Both screens are drawn with `putImageData` into `OffscreenCanvas`es
-  transferred from the page, so a frame never crosses threads as a message. Audio goes from
-  the worker straight to the AudioWorklet over a `MessageChannel`. Saves are written to
-  IndexedDB from the worker. The page can be busy (a menu, a layout change) without the game
-  stuttering, and the game can be busy without the controls lagging.
+  fast-forwarding. Each finished frame (both screens, 384 KB) is copied into one of two
+  buffers that ping-pong between worker and page: the page draws it with `putImageData` and
+  sends the buffer back. If both buffers are out because the page is busy, that frame just
+  isn't shown; emulation and sound carry on and memory stays bounded. Audio goes from the
+  worker straight to the AudioWorklet over a `MessageChannel`. Saves are written to IndexedDB
+  from the worker. The page can be busy (a menu, a layout change) without the game slowing
+  down, and the game can be busy without the controls lagging.
+- *Why not draw from the worker with `transferControlToOffscreen`* (the first version did):
+  in WebKit 26.6 it crashed the whole web process, intermittently during long play (after
+  28 s to 3 min of the stress cart) and within seconds when the canvases were resized
+  (rotating: crashes after 8 and 20 rotations). With drawing disabled, or with the page
+  drawing instead, 60 rotations and a 4-minute soak ran clean. Whether iOS shares this bug is
+  unknown, but the page-side path uses only the oldest, most-used canvas API and costs well
+  under a millisecond per frame. The rotation e2e test now checks the visible canvases.
 - *Why 2D canvas, not WebGL:* two 256×192 uploads per frame cost well under a millisecond, and
   CSS `image-rendering` does the scaling (sharp or smooth). WebGL would add context-loss
   handling on iOS (it happens on backgrounding) for no measurable gain.
@@ -173,12 +182,15 @@ Measured in the app (WebKit, iPhone 13 emulation, `npm run bench`, 20 s each aft
 
 | Program | fps (avg / min) | Emulation ms per frame | Headroom | Audio underruns | Audio buffered |
 | --- | --- | --- | --- | --- | --- |
-| testcart | 59.8 / 58.9 | 2.8 | 5.9× | 0 | 40–77 ms |
-| testcart-stress | 59.9 / 58.9 | 10.3 | 1.6× | 0 | 27–61 ms |
-| DSPONG | 59.9 / 58.9 | 1.6 | 10× | 0 | 55–89 ms |
-| rockwrestler | 59.8 / 58.9 | 2.8 | 6.0× | 1 | 52–99 ms |
+| testcart | 59.8 / 58.9 | 3.0 | 5.6× | 0 | 42–72 ms |
+| testcart-stress | 59.8 / 59.0 | 11.5 | 1.45× | 0 | 23–69 ms |
+| DSPONG | 59.9 / 58.9 | 1.9 | 8.6× | 0 | 43–71 ms |
+| rockwrestler | 59.8 / 58.9 | 2.9 | 5.8× | 0 | 49–79 ms |
 
-(The per-second fps samples read 58.9 when a 1-second window happens to hold 59 frames.)
+(The per-second fps samples read 58.9 when a 1-second window happens to hold 59 frames. An
+earlier run, before drawing moved to the page, had one underrun on rockwrestler in 20 s.)
+These are slower per frame than the uncapped core benchmark in section 1 (stress 11.5 ms vs
+8.5 ms) because here the page, WebKit's compositor and audio share the same 4-core machine.
 
 ## 4. BIOS and firmware
 

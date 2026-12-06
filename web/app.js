@@ -178,7 +178,16 @@ function call(type, data = {}, transfer = []) {
 const send = (type, data = {}) => worker.postMessage({ type, ...data });
 
 let lastStats = {}, audioStats = {};
+// Frames from the worker: both screens in one buffer, drawn here, then the buffer goes back.
+const topCtx = topCanvas.getContext('2d'), bottomCtx = bottomCanvas.getContext('2d');
+const SCREEN = 256 * 192 * 4;
 const events = {
+  frame({ buf }) {
+    const px = new Uint8ClampedArray(buf);
+    topCtx.putImageData(new ImageData(px.subarray(0, SCREEN), 256, 192), 0, 0);
+    bottomCtx.putImageData(new ImageData(px.subarray(SCREEN), 256, 192), 0, 0);
+    worker.postMessage({ type: 'frameBack', buf }, [buf]);
+  },
   stats(m) {
     lastStats = m;
     if (settings.showStats) {
@@ -853,14 +862,13 @@ async function registerSW() {
 // ------------------------------------------------------------------------------- start
 
 (async function init() {
-  if (!('transferControlToOffscreen' in HTMLCanvasElement.prototype) || typeof WebAssembly !== 'object') {
+  if (typeof OffscreenCanvas !== 'function' || typeof WebAssembly !== 'object') {
     $('#empty').hidden = false;
     $('#empty').replaceChildren(h('h2', {}, 'This iPhone needs an update'), h('p', {}, 'Neutroemu needs iOS 16.4 or later.'));
     return;
   }
   settings = { ...DEFAULTS, ...(await db.get('kv', 'settings')) };
-  const canvases = [topCanvas, bottomCanvas].map((c) => c.transferControlToOffscreen());
-  call('init', { canvases, version: VERSION }, canvases).catch((e) => toast(`Emulator failed to start: ${e.message}`, 8000));
+  call('init', { version: VERSION }).catch((e) => toast(`Emulator failed to start: ${e.message}`, 8000));
   applySettings();
   fitViewport();
   const standalone = navigator.standalone || matchMedia('(display-mode: standalone)').matches;
