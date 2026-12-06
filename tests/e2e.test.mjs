@@ -127,6 +127,8 @@ async function menu(page, label) {
   const m = await region(page, 'menu');
   await page.mouse.click(m.x, m.y);
   await page.waitForSelector('#sheet[open]');
+  // Let the opening slide finish, so positions are final.
+  await page.evaluate(() => Promise.all(document.getElementById('sheet').getAnimations().map((a) => a.finished)));
   if (label) await page.click(`#sheet .row:has-text("${label}")`);
 }
 
@@ -273,9 +275,18 @@ test('installed app with a shortened view: nothing cut off, and the menu shows i
     const sheet = await page.evaluate(() => {
       const d = document.getElementById('sheet'), box = d.getBoundingClientRect();
       const rows = [...d.querySelectorAll('.row')].filter((r) => { const b = r.getBoundingClientRect(); return b.top >= box.top && b.bottom <= Math.min(box.bottom, innerHeight); });
-      return { rows: rows.length, bottom: box.bottom, bodyMax: getComputedStyle(d.querySelector('.sheet-body')).maxHeight };
+      return {
+        rows: rows.length, bottom: box.bottom, width: box.width, bodyMax: getComputedStyle(d.querySelector('.sheet-body')).maxHeight,
+        anim: getComputedStyle(d).animationName, focused: document.activeElement === d,
+        standalone: document.documentElement.classList.contains('standalone'), scrolls: document.scrollingElement.scrollHeight > innerHeight,
+      };
     });
     assert.ok(sheet.rows >= 5, `${where}: menu shows ${sheet.rows} options at once`);
+    // On a 393 pt iPhone 14 Pro the browser's dialog limit left it 355 pt wide, floating.
+    assert.equal(sheet.width, Math.min(w, 560), `${where}: menu spans the screen`);
+    assert.equal(sheet.anim, 'sheet-in', 'menu slides in');
+    assert.ok(sheet.focused, 'the sheet has focus, not its first row (iOS ringed Resume)');
+    assert.ok(sheet.standalone && !sheet.scrolls, 'launch-height fix on, and a full-height page does not scroll');
     assert.ok(sheet.bottom <= h + 1, `${where}: menu inside the visible area`);
     assert.equal(sheet.bodyMax, 'none', 'no percentage height inside the sheet (iOS resolved it as 0)');
     assert.deepEqual(errors, []);

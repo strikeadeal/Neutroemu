@@ -27,6 +27,13 @@ html, body {
    the screen (by the status bar's height) and paints the rest in the page's background colour,
    which is why the player uses that same colour. See applyLayout in app.js. */
 #app { position: fixed; inset: 0; overflow: hidden; }
+/* iOS 26 and later, installed app: at launch WebKit gives the page a viewport one status bar
+   shorter than the screen, and fixed content (all of this app) stops at that edge until something
+   makes iOS re-measure (players found a double tap did). WebKit bug 301108. A page at least as
+   tall as the screen gets the full viewport; the 100lvh cap stops a page that already fills the
+   screen from scrolling. The class is set from navigator.standalone (display-mode is unreliable
+   on iOS). Reported to work in the iOS 26.2 simulator; not yet seen on a phone. */
+html.standalone { min-height: min(100lvh, calc(100% + env(safe-area-inset-top))); }
 
 #safe-probe {
   position: absolute; visibility: hidden; pointer-events: none;
@@ -157,12 +164,20 @@ button { font: inherit; color: inherit; }
 
 /* ---------------------------------------------------------------- sheets */
 
+/* max-width: none overrides the browser's own limit for modal dialogs (100% - 38px), which left
+   the menu 355 pt wide on a 393 pt iPhone 14 Pro. outline: none because the sheet itself takes
+   focus when it opens (see openSheet). */
 #sheet {
-  margin: auto auto 0; width: min(100%, 560px); max-height: calc(var(--app-h, 100vh) * 0.86); border: 0; padding: 0;
+  margin: auto auto 0; width: min(100%, 560px); max-width: none; max-height: calc(var(--app-h, 100vh) * 0.86);
+  border: 0; padding: 0; outline: none;
   border-radius: 22px 22px 0 0; background: var(--panel); color: var(--ink);
   overflow-y: auto; overscroll-behavior: contain;
 }
 #sheet::backdrop { background: rgba(5, 7, 12, 0.6); }
+#sheet[open] { animation: sheet-in 0.28s cubic-bezier(0.22, 1, 0.36, 1); }
+#sheet[open]::backdrop { animation: fade-in 0.28s ease-out; }
+@keyframes sheet-in { from { transform: translateY(100%); } }
+@keyframes fade-in { from { opacity: 0; } }
 @media (orientation: landscape) { #sheet { margin: auto; border-radius: 22px; max-height: calc(var(--app-h, 100vh) * 0.92); } }
 /* No percentage heights inside the sheet: iOS resolved one as 0 and the menu collapsed to a
    71 pt strip showing one option at a time. The sheet itself scrolls, capped in pixels. */
@@ -197,4 +212,7 @@ button { font: inherit; color: inherit; }
 #app:has(#player:not([hidden])) #toast { bottom: auto; top: calc(env(safe-area-inset-top) + 12px); transform: translate(-50%, -20px); max-width: 260px; font-size: 14px; }
 #app:has(#player:not([hidden])) #toast.show { transform: translate(-50%, 0); }
 
-@media (prefers-reduced-motion: reduce) { #toast, .switch::after { transition: none; } }
+@media (prefers-reduced-motion: reduce) {
+  #toast, .switch::after { transition: none; }
+  #sheet[open], #sheet[open]::backdrop { animation: none; }
+}

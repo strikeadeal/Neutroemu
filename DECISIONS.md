@@ -309,7 +309,18 @@ accessibility for no gain).
   - When iOS shortens the view, nothing is cut off, and the player's background is the same
     colour iOS paints in the strip, so it doesn't show as a band. When iOS gives the full
     height back, the layout follows.
-  - A page can't draw into that strip, so it can't be removed from here.
+  - Players then found that a double tap made the app fill the screen, so iOS can re-measure;
+    it just doesn't at launch. Other projects trace this to an iOS 26 WebKit regression (WebKit
+    bug 301108): fixed content stops at the short edge. Their common fix makes the page at least
+    as tall as the screen in the installed app, and iOS then gives it the full viewport:
+    `html.standalone { min-height: min(100lvh, calc(100% + env(safe-area-inset-top))) }`.
+    The `100lvh` cap keeps a page that already fills the screen from scrolling. The class comes
+    from `navigator.standalone`, because `display-mode` is reported as unreliable on iOS.
+  - Evidence is limited. The fix was reported working in the iOS 26.2 simulator, and none of
+    the projects I found had confirmed it on a phone. It's harmless if it doesn't work: the
+    layout above still keeps everything visible.
+  - Toggling the viewport meta tag was decided against: one project tested it on a phone and
+    found it only moved the gap to the top.
   - Settings shows the shown size against the screen size, to diagnose it on a phone.
   - An e2e test runs the installed app in that shortened state.
 - Lesson, *menus must fit*: on an iPhone the menu sheet collapsed to a 71 pt strip (just its
@@ -318,6 +329,16 @@ accessibility for no gain).
   couldn't be reproduced here. The sheet now scrolls itself, with its height capped in pixels
   from the measured view, and has no percentage heights inside. The e2e test checks that the
   menu shows at least five options at once in portrait, landscape and the shortened state.
+- Lesson, *a dialog has browser limits too*: WebKit caps a modal `<dialog>` at
+  `max-width: calc(100% - 6px - 2em)`, which left the menu 355 pt wide on a 393 pt iPhone 14
+  Pro, floating 19 pt from each edge while touching the bottom. `max-width: none` makes it span
+  the screen (up to 560 pt in landscape).
+  - `showModal()` also focused the first row, and iOS drew the focus ring on Resume as if it
+    were already chosen. The sheet now takes focus itself; Tab and a keyboard still reach every
+    row.
+  - The sheet slides up (0.28 s) and its backdrop fades in, except with Reduce Motion on.
+    Closing is instant, so a tap on Resume gets straight back to the game.
+  - The e2e test checks the width, the animation and the focus.
 - Safe areas: `env(safe-area-inset-*)` is read through a hidden probe element and passed to the
   layout, so screens and controls avoid the notch, Dynamic Island and home indicator in both
   orientations. Settings shows the measured screen size and insets, to check on a real phone.
