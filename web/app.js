@@ -99,7 +99,7 @@ const b64 = {
 // ------------------------------------------------------------------------------- settings
 
 const DEFAULTS = {
-  opacity: 0.55, landscapeMode: 'stacked', swap: false, smooth: false, ignoreSilent: false,
+  opacity: 0.55, landscape: 'wide', swap: false, smooth: false, ignoreSilent: false,
   ffMult: 3, showStats: false, pad: DEFAULT_PAD, lastBackupAt: 0,
 };
 let settings = { ...DEFAULTS };
@@ -145,16 +145,17 @@ const place = (el, r) => Object.assign(el.style, { left: `${r.x}px`, top: `${r.y
 
 function applyLayout() {
   if (player.hidden) return;
-  const L = computeLayout(app.clientWidth, app.clientHeight, insets(), { mode: settings.landscapeMode, swap: settings.swap });
+  const L = computeLayout(app.clientWidth, app.clientHeight, insets(), { mode: settings.landscape, swap: settings.swap });
   place(topCanvas, L.top);
   place(bottomCanvas, L.bottom);
   for (const [name, r] of Object.entries(L.controls)) place(ctl[name], r);
   const c = L.controls;
+  // The touchscreen first: the pads respond a little past their edges, never over the screen.
   regions = [
+    { name: 'touch', kind: 'screen', ...L.bottom },
     { name: 'menu', kind: 'button', ...c.menu }, { name: 'ff', kind: 'button', ...c.ff }, { name: 'mic', kind: 'hold', ...c.mic },
     ...['L', 'R', 'select', 'start'].map((n) => ({ name: n, kind: 'key', key: KEY[n.toUpperCase()], ...c[n] })),
     { name: 'dpad', kind: 'dpad', ...c.dpad }, { name: 'face', kind: 'face', ...c.face },
-    { name: 'touch', kind: 'screen', ...L.bottom },
   ];
 }
 
@@ -722,7 +723,7 @@ async function openMenu() {
       row(lidClosed ? 'Open the lid' : 'Close the lid', 'Some games react to the lid; most go to sleep', () => { setLid(!lidClosed); closeSheet(); }),
       row('Screenshot', null, screenshot),
       toggleRow('Swap screens', null, settings.swap, (v) => setSetting('swap', v)),
-      landscape ? toggleRow('Screens side by side', 'Landscape only; controls overlap the screens', settings.landscapeMode === 'side', (v) => setSetting('landscapeMode', v ? 'side' : 'stacked')) : null,
+      landscape ? toggleRow('Screens side by side', 'Bigger screens, controls below. Off: screens stacked in the middle', settings.landscape === 'wide', (v) => setSetting('landscape', v ? 'wide' : 'stacked')) : null,
       row('Settings', null, () => settingsSheet()),
     ),
     group(row('Exit to library', 'Saves first; you can resume later', exitGame, { danger: true })),

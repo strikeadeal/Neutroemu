@@ -65,6 +65,14 @@ test('computeInput: buttons, sliding between them, multi-touch', () => {
   assert.deepEqual([...r.held], ['mic']);
 });
 
+test('computeInput: a thumb drifting just past the d-pad or face buttons still presses them', () => {
+  let r = computeInput([{ x: 150 + 12, y: 535, start: 'dpad' }], regions);
+  assert.equal(r.keys, KEY.RIGHT);
+  r = computeInput([{ x: 240 + 150 + 12, y: 535, start: 'face' }], regions);
+  assert.equal(r.keys, KEY.A);
+  assert.equal(regionAt(regions, 150 + 12, 535), 'dpad', 'a touch starting just outside counts too');
+});
+
 test('computeInput: the stylus maps to DS pixels, clamps, and never presses buttons', () => {
   const start = 'touch';
   let r = computeInput([{ x: 0, y: 200, start }], regions);
@@ -105,7 +113,7 @@ const overlap = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h 
 const within = (r, W, H, ins) => r.x >= ins.l - 1 && r.y >= ins.t - 1 && r.x + r.w <= W - ins.r + 1 && r.y + r.h <= H - ins.b + 1;
 
 for (const [name, W, H, ins] of [...DEVICES, ...DEVICES.map(rot)]) {
-  for (const mode of H > W ? ['stacked'] : ['stacked', 'side']) {
+  for (const mode of H > W ? ['stacked'] : ['wide', 'stacked']) {
     test(`layout: ${name}, ${mode}`, () => {
       const L = computeLayout(W, H, ins, { mode });
       for (const s of [L.top, L.bottom]) {
@@ -118,14 +126,22 @@ for (const [name, W, H, ins] of [...DEVICES, ...DEVICES.map(rot)]) {
       for (const [n, r] of ctls) {
         assert.ok(within(r, W, H, ins), `${n} inside the safe area`);
         assert.ok(Math.min(r.w, r.h) >= 30, `${n} big enough to hit`);
-        if (mode === 'stacked') assert.ok(!overlap(r, L.top) && !overlap(r, L.bottom), `${n} clear of the screens`);
+        assert.ok(!overlap(r, L.top) && !overlap(r, L.bottom), `${n} clear of the screens`);
       }
       for (let i = 0; i < ctls.length; i++) for (let j = i + 1; j < ctls.length; j++) {
         assert.ok(!overlap(ctls[i][1], ctls[j][1]), `${ctls[i][0]} overlaps ${ctls[j][0]}`);
       }
       assert.ok(L.controls.dpad.w >= 120 && L.controls.face.w >= 120, 'pads are thumb-sized');
-      // The touchscreen must never sit under the face buttons or d-pad, even in side mode.
-      assert.ok(!overlap(L.controls.face, L.bottom) || mode === 'side');
+      if (W > H) {
+        // Landscape: compact pads (a 190 pt d-pad made every press a long reach), and the
+        // default layout's screens clearly bigger than the stacked column's.
+        assert.ok(L.controls.dpad.w <= 150 && L.controls.face.w <= 150, `pads compact (${L.controls.dpad.w})`);
+        const scale = L.top.w / 256;
+        if (mode === 'wide') assert.ok(scale >= 1.15, `wide screens big enough (${scale.toFixed(2)}x)`);
+        // Pads where thumbs rest: the bottom part of each side.
+        for (const p of [L.controls.dpad, L.controls.face]) assert.ok(p.y + p.h / 2 > H * 0.5, 'pad in the lower half');
+        assert.ok(L.controls.dpad.x + L.controls.dpad.w / 2 < W * 0.25 && L.controls.face.x + L.controls.face.w / 2 > W * 0.75, 'pads at the sides');
+      }
     });
   }
 }

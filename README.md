@@ -80,8 +80,10 @@ lifting it (the d-pad does diagonals). The ☰ button opens the menu (savestates
 swap screens, lid, settings, exit), ⏩ toggles fast-forward (2–6×, set in Settings, sound off
 while fast), and the microphone button blows into the mic while held.
 
-In landscape the two screens are stacked in the middle with the controls on either side.
-Menu → Screens side by side puts them next to each other, larger, with the controls over them.
+In landscape the two screens sit side by side across the top, as large as fits, with the
+controls below: the d-pad and face buttons in the bottom corners under your thumbs, and L and R
+next to them. To stack the screens in the middle instead (smaller), turn off Menu → Screens
+side by side.
 
 **Controllers** (any controller iOS supports: Xbox, PlayStation, Switch Pro, MFi): pair it in
 iPhone Settings → Bluetooth. Buttons follow their position (bottom face button = DS B, right =

@@ -264,10 +264,22 @@ listeners.**
   capture was left out (permission prompt, little use).
 - Lid: in the menu. RTC: follows the phone's local time; a per-game offset is kept when a game
   or the player sets the clock.
-- Layouts (portrait stacked; landscape stacked with controls at the sides, or both screens
-  large with controls over them) are computed in `layout.js` and unit-tested for five iPhone
-  sizes in both orientations: screens never overlap controls in the default layouts and
-  everything stays inside the safe area.
+- Layouts are computed in `layout.js` and unit-tested for five iPhone sizes in both
+  orientations: nothing overlaps a screen or another control, and everything stays inside the
+  safe area.
+  - Portrait: screens stacked, controls below.
+  - Landscape (default, changed after testing on a real iPhone): screens side by side across
+    the top at about 1.2-1.35x DS size, with a control deck below. The d-pad and face buttons
+    (120-140 pt) sit in the bottom corners where thumbs rest, and L/R sit right next to them.
+    The first version stacked the screens in a centre column, which caps them at about 0.97x
+    on a 393 pt tall screen. It also filled the side columns with a 190 pt d-pad and face
+    cluster, so every press was a long reach. The unit tests now require the default landscape
+    screens to be at least 1.15x and the pads at most 150 pt, in the lower half, at the sides.
+  - Landscape, stacked: still available (Menu → Screens side by side, off), with the same
+    compact pads.
+  - The d-pad and face buttons also respond 12% past their drawn edge, so a drifting thumb
+    doesn't drop the press. The touchscreen is checked first, so this extra reach never takes
+    a stylus touch.
 
 Alternatives: per-element touch handlers (the classic cause of dead buttons after a layout
 change, and they can't do sliding); a canvas-drawn controller (works, but loses CSS styling and
