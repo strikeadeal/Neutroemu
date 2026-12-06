@@ -3,7 +3,7 @@
 // mode (landscape only): 'wide' (default: screens side by side across the top, a control deck
 // below with the pads in the bottom corners) | 'stacked' (screens in a centre column, controls
 // in the side columns). Portrait always stacks. swap: the touchscreen on top / on the left.
-// Nothing ever covers a screen, and landscape pads stay compact (120-140 pt): a 190 pt d-pad
+// Nothing ever covers a screen, and landscape pads stay compact (112-140 pt): a 190 pt d-pad
 // in the first version made every press a long reach.
 
 const rect = (x, y, w, h) => ({ x: Math.round(x), y: Math.round(y), w: Math.round(w), h: Math.round(h) });
@@ -35,9 +35,12 @@ export function computeLayout(W, H, ins, { mode = 'wide', swap = false } = {}) {
       start: rect(x0 + aw / 2 + 6, cy + ch - 42, 64, 32),
     };
   } else if (mode === 'wide') {
-    const P = Math.round(Math.min(140, Math.max(120, ah * 0.34)));
-    const s = Math.min(aw / 512, (ah - P - 8) / 192);
+    // Screens first, as big as fits over a 112 pt deck; the pads then take the height that's left
+    // (up to 140). Sizing the pads first (126 on an iPhone 14 Pro) left the screens limited by
+    // height with 51 pt bars beside them; now they span 92% of the 14 Pro's safe width.
+    const s = Math.min(aw / 512, (ah - 112 - 6) / 192);
     const sw = 256 * s, sh = 192 * s, sx = x0 + (aw - 2 * sw) / 2;
+    const P = Math.round(Math.min(140, ah - sh - 6));
     top = rect(sx, y0, sw, sh);
     bottom = rect(sx + sw, y0, sw, sh);
     const by = y0 + sh, py = by + (y0 + ah - by - P) / 2; // the deck below the screens
