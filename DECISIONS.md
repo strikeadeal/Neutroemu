@@ -93,3 +93,268 @@ and I couldn't verify it on iOS Safari in standalone mode from here.
 emulation thread (`core/src/render3d.rs`). The measurements above are all for this
 single-threaded build, and it reaches full speed with room to spare. That removes cross-origin
 isolation, the COOP/COEP workaround and its iOS risk.
+
+## 2. How Neutroemu builds on Dust
+
+**Call: vendor Dust's emulator crates unchanged (bar four marked patches) and write a small
+Rust crate of our own around them; don't use Dust's web frontend.**
+
+- `dust/` is a squashed `git subtree` of kelpsyberry/dust at `76d79f2` (2025-12-17), with its
+  `LICENSE` and `README`. Only `dust/core`, `dust/render/soft-2d` and `dust/render/soft-3d`
+  are compiled. The rest (desktop app, Dust's web frontend, GPU renderers) is kept so a subtree
+  pull stays clean, but isn't built.
+- `core/` (`neutro-core`) is the wasm module: it owns the `Emu`, the synchronous 3D renderer
+  (`render3d.rs`), the clock (`rtc.rs`), the save-type database (`gamedb.rs`, compiled from
+  Dust's `game_db.json` by `build.rs`) and savestates. It exports plain C functions (`nx_*`)
+  and the page reads the framebuffer, audio and save straight out of wasm memory.
+- The pinned nightly in `rust-toolchain.toml` (`nightly-2025-12-17`) matches the Dust commit.
+  Dust needs nightly; a later nightly (2026-12-05) already broke one of its dependencies.
+
+Alternatives considered:
+- *Dust's own web frontend (wasm-bindgen + webpack + TypeScript).* Needs shared memory and so
+  cross-origin isolation (section 1), and its UI isn't built for phones. Its useful parts
+  (worker pacing, save handling) were small enough to redo for iOS.
+- *wasm-bindgen for our crate.* Adds a CLI whose version must match the library exactly, plus
+  generated JS glue. The interface is about 25 functions taking numbers and pointers, so raw
+  exports are simpler, smaller and have nothing to keep in sync.
+- *Forking Dust on GitHub instead of a subtree.* A fork is a second repository to keep in step;
+  the subtree keeps everything in one repo that builds from a plain clone.
+
+### The four patches to Dust
+
+All marked `Neutroemu patch` / `Neutroemu addition` in the source; `git diff c7776a4 d3490c4 --
+dust` shows them in full.
+
+| File | Change | Why |
+| --- | --- | --- |
+| `core/src/cpu/interpreter/arm9/arm/mem.rs` | `PLD` is a no-op instead of `todo!()` | A cache hint; the panic killed homebrew built with newer compilers |
+| `core/src/cpu/arm7/bus/fallback.rs` | ARM7 sleep mode approximated as halt instead of `todo!()` | Games sleep when the lid closes; the panic crashed them |
+| `core/src/ds_slot/rom/normal.rs` | Direct boot treats an all-zero or `E7FFDEFF` secure area as already decrypted | devkitPro homebrew has one; Dust refused to start it without a BIOS |
+| `core/src/emu/input.rs` | `set_lid_closed`: drives the hinge bit and raises the lid-opened interrupt | Dust had no lid API |
+
+### Updating Dust
+
+```sh
+git subtree pull --prefix dust https://github.com/kelpsyberry/dust main --squash
+# Resolve conflicts in the four patched files (search for "Neutroemu").
+# Set rust-toolchain.toml to a nightly from around the new upstream commit date.
+cargo test --release --manifest-path core/Cargo.toml   # core + test cartridge
+scripts/build.sh && npm test && npm run bench           # app tests and speed
+```
+
+Update the commit hash in `README.md` (Credit) and section 1 above. If Dust changes its
+savestate format, old savestates and resume points stop loading. The app says so and cold-boots
+from the in-game save, which is stored separately and never affected.
+
+## 3. Performance design
+
+**Call: everything heavy in one dedicated worker, the page only does input and layout.**
+
+- `emu-worker.js` owns the wasm instance. It paces frames with `setTimeout` against the DS's
+  59.83 Hz, catches up by at most 4 frames, and resynchronises after a stall instead of
+  fast-forwarding. Both screens are drawn with `putImageData` into `OffscreenCanvas`es
+  transferred from the page, so a frame never crosses threads as a message. Audio goes from
+  the worker straight to the AudioWorklet over a `MessageChannel`. Saves are written to
+  IndexedDB from the worker. The page can be busy (a menu, a layout change) without the game
+  stuttering, and the game can be busy without the controls lagging.
+- *Why 2D canvas, not WebGL:* two 256×192 uploads per frame cost well under a millisecond, and
+  CSS `image-rendering` does the scaling (sharp or smooth). WebGL would add context-loss
+  handling on iOS (it happens on backgrounding) for no measurable gain.
+- *Why `setTimeout` and not `requestAnimationFrame`:* rAF follows the display (120 Hz on
+  ProMotion iPhones, not the DS's 59.83 Hz) and belongs to the page, which would put the frame
+  clock back on the main thread. The worker's own timer keeps DS time; the audio buffer
+  absorbs the small mismatch with the display (section 9).
+- No frame skipping: Dust doesn't support it, and the measured headroom makes it unnecessary
+  on recent phones. On a phone that can't keep up the game runs slower than real time.
+- Wasm SIMD is off (slower in JavaScriptCore, section 1). Release build: `opt-level=3`,
+  fat LTO, one codegen unit, `panic=abort`. The wasm file is 1.5 MB.
+
+Measured in the app (WebKit, iPhone 13 emulation, `npm run bench`, 20 s each after 2.5 s):
+
+| Program | fps (avg / min) | Emulation ms per frame | Headroom | Audio underruns | Audio buffered |
+| --- | --- | --- | --- | --- | --- |
+| testcart | 59.8 / 58.9 | 2.8 | 5.9× | 0 | 40–77 ms |
+| testcart-stress | 59.9 / 58.9 | 10.3 | 1.6× | 0 | 27–61 ms |
+| DSPONG | 59.9 / 58.9 | 1.6 | 10× | 0 | 55–89 ms |
+| rockwrestler | 59.8 / 58.9 | 2.8 | 6.0× | 1 | 52–99 ms |
+
+(The per-second fps samples read 58.9 when a 1-second window happens to hold 59 frames.)
+
+## 4. BIOS and firmware
+
+See section 1. Summary: nothing bundled, nothing needed for normal dumps. `bios7.bin` is asked
+for only when a dump's secure area is encrypted (detected from the header), with the reason
+shown. Optional `bios9.bin` and `firmware.bin` can be added in Settings. They're stored in
+IndexedDB (`kv`) and only passed into the emulator.
+
+## 5. Saving
+
+**Call: several independent layers, each of which survives the others failing.**
+
+1. **In-game save, written while playing.** The core flags the save chip dirty; the worker
+   writes the whole save to IndexedDB 300 ms after the game stops writing, or at most 1.5 s
+   after the first unwritten change. It's written directly from the worker and the write is
+   reported done only when the transaction commits. So a kill at any moment loses at most about
+   1.5 s of save activity (in practice a game's "Saving…" message lasts longer than that).
+2. **Resume point** (savestate slot 0), written on every pause: backgrounding, locking, calls,
+   the app switcher, leaving the game. Each pause also force-writes the in-game save first, so
+   the two always match.
+3. **The resume point can't undo a save.** A savestate embeds the save chip's contents. If the
+   app is killed after the game saved but before the next pause, the resume point holds an
+   older save than the one stored. On load the worker compares the two byte for byte and, if
+   they differ, discards the resume point and cold-boots from the newer save. (This was a real
+   data-loss bug in the first version; the kill test covers it.)
+4. **Earlier saves:** a copy of the save is kept before anything replaces it (game start,
+   import, restore, loading a savestate), the last 8 per game.
+5. **Files you keep:** a whole-library JSON backup and per-game `.sav` export/import (raw
+   save, compatible with other emulators; `.dsv` footers are stripped on import). The library
+   shows when saves changed since the last backup.
+6. **Storage:** IndexedDB, with `navigator.storage.persist()` requested when a game is added.
+   The game file is stored as 8 MB byte chunks, not a Blob: WebKit refuses Blobs in IndexedDB
+   in Private Browsing (and in Playwright's WebKit).
+7. **Lost connections:** WebKit can drop the IndexedDB connection (storage process restart;
+   on iOS, typically after time in the background). Every operation reconnects and retries
+   once, so a save written after that still lands. Found by the offline test.
+
+Storage facts that shape this (from WebKit's published policy, not measured here): a Home
+Screen web app has its own storage, separate from Safari's, and isn't subject to Safari's
+7-day cap on script-writable storage for sites you don't visit. Deleting the app from the Home
+Screen deletes its storage, which is why the backup file exists. Safari tabs are subject to the
+cap, so the installed app is the recommended way to play.
+
+Alternatives: *OPFS* (Origin Private File System) would work too, but IndexedDB is older and
+better-trodden on iOS, and each save is small. *localStorage* is synchronous, page-only (not
+available in workers) and capped at about 5 MB. *Writing the save only on pause* is what
+Dust's web build does (every second); that loses saves when iOS kills a suspended app without
+warning.
+
+## 6. Controls
+
+**Call: hit-testing in JavaScript against a computed layout, on one permanent set of pointer
+listeners.**
+
+- Lesson, *buttons dead after a screen change*: the control elements are drawn with
+  `pointer-events: none`. One set of `pointerdown/move/up/cancel` listeners on the player is
+  attached once for the app's lifetime, and every touch is resolved against `regions`, which
+  are recomputed with the layout on every resize and rotation. No listener is ever added,
+  removed or covered by a newly shown element, so nothing can leave the controls dead. The
+  pause overlay and menu are the only things that take input from the game, and both release
+  all held buttons first.
+- Multi-touch: each pointer is tracked separately; the d-pad and buttons read every active
+  pointer each time any one moves. Sliding a thumb between buttons works without lifting. The
+  d-pad has 8 directions with a dead zone; the face cluster presses two buttons when a thumb
+  sits between them (A+B, B+Y...).
+- Touchscreen: a touch that starts on the bottom screen is the stylus until it lifts, even if
+  it slides off the edge (clamped), so a fast stroke doesn't jump to a button.
+- Bluetooth controllers through the Gamepad API, mapped by position (works for Xbox,
+  PlayStation, Switch Pro and MFi) and remappable. Keyboard for iPad or a Bluetooth keyboard.
+- Mic: a hold button that sends noise, which is what "blow into the mic" games read. Real mic
+  capture was left out (permission prompt, little use).
+- Lid: in the menu. RTC: follows the phone's local time; a per-game offset is kept when a game
+  or the player sets the clock.
+- Layouts (portrait stacked; landscape stacked with controls at the sides, or both screens
+  large with controls over them) are computed in `layout.js` and unit-tested for five iPhone
+  sizes in both orientations: screens never overlap controls in the default layouts and
+  everything stays inside the safe area.
+
+Alternatives: per-element touch handlers (the classic cause of dead buttons after a layout
+change, and they can't do sliding); a canvas-drawn controller (works, but loses CSS styling and
+accessibility for no gain).
+
+## 7. Viewport and safe areas
+
+- Lesson, *the standalone viewport is shorter than the screen*: with
+  `viewport-fit=cover` and a `black-translucent` status bar, iOS can report `innerHeight`
+  shorter than the screen in the installed app, leaving a dead strip at the bottom.
+  `fitViewport()` sizes the root to the physical screen in the current orientation when
+  running installed on a phone, and re-measures on resize, `orientationchange` (and 350 ms
+  later, because iOS reports stale sizes at first), `visualViewport` resize and `pageshow`.
+- Safe areas: `env(safe-area-inset-*)` is read through a hidden probe element and passed to the
+  layout, so screens and controls avoid the notch, Dynamic Island and home indicator in both
+  orientations. Settings shows the measured screen size and insets, to check on a real phone.
+- `user-scalable=no`, `touch-action: none` and `overscroll-behavior: none` on the player stop
+  double-tap zoom, pinch and rubber-banding mid-game.
+
+## 8. Interruptions
+
+- Lesson, *calls, backgrounding and locking must pause cleanly*: `visibilitychange` (hidden),
+  `pagehide`, and the AudioContext leaving the `running` state (iOS interrupts audio for a
+  call or Siri, sometimes without the page being hidden) all call the same pause: stop emulation, release
+  held buttons, write the save, write the resume point. It's idempotent, so several of them
+  firing is harmless. `blur` (Control Centre) releases held buttons so nothing sticks.
+- Coming back shows "Paused, tap to continue" instead of resuming by itself: the player may
+  not be ready, and the tap is also what iOS needs to restart audio.
+- Screen Wake Lock is held while playing (feature-detected) so the phone doesn't dim and lock
+  mid-game.
+- Tested: the backgrounding test checks the pause, that emulation really stops, the save and
+  resume point writes, and a clean resume. The kill test checks a `SIGKILL` of every browser
+  process (the closest available stand-in for iOS killing the app).
+
+## 9. Audio
+
+- Lesson, *iOS needs a tap*: the AudioContext is created and resumed inside the tap that
+  starts a game, and again on any tap if iOS has suspended it. When a game is ready but audio
+  isn't, the "Tap to start" overlay supplies the gesture.
+- Lesson, *the silent switch*: where Safari supports it, `navigator.audioSession.type` is set
+  to `ambient`, so games are silent with the switch on silent, like other games and apps.
+  Settings → "Play sound in silent mode" switches to `playback`. Where the API is missing
+  (older iOS), Safari's default applies and the switch silences Web Audio. Unverified on a
+  phone.
+- Lesson, *no crackle*: samples go from the worker to an AudioWorklet ring buffer (32,768 Hz
+  in, the device rate out, linear interpolation). The worklet aims for 70 ms buffered and
+  nudges its playback rate by up to ±0.5% to stay there, so small clock differences never
+  build up into gaps or overflow, and the main thread is never involved. If the buffer runs dry
+  it waits until it's refilled to the target before playing again (a clean gap rather than a
+  burst of crackle), and counts the underrun (shown with Settings → Show stats).
+- Fast-forward mutes audio rather than speeding it up.
+
+Alternatives: scheduling `AudioBufferSourceNode`s from the page (Dust's approach): every
+main-thread hiccup becomes a click. `ScriptProcessorNode`: deprecated and runs on the main
+thread.
+
+## 10. Offline and updates
+
+- The service worker caches every file of one deploy under that deploy's version (a hash of
+  the files, stamped by `scripts/build.sh`), so the page, worker and wasm always come from the
+  same build. Files are fetched with `?v=<version>`, because GitHub Pages' CDN serves files
+  with a 10-minute cache and a new worker could otherwise cache a stale mix.
+- A new version installs in the background and **waits**. It's applied only when no game is
+  loaded: automatically if it arrives within 8 seconds of launch, otherwise via an "Update
+  ready" button in the library. A killed app starts on the new version next time. Saves,
+  games and settings live in IndexedDB, untouched by updates.
+- Bug found by the tests: on a first visit the new worker briefly looks like a *waiting update*
+  while it takes control, and the page reloaded itself, sometimes in the middle of adding the
+  first game. An update now requires a worker waiting behind a different active one.
+- All paths are relative and the manifest's `id`, `start_url` and `scope` are `./`, so it works
+  under `/Neutroemu/` (and any other path).
+
+## 11. Hosting
+
+GitHub Pages, deployed by `.github/workflows/deploy.yml` on push to `main` after the Rust,
+unit and end-to-end tests pass. No custom headers, backend or secrets are needed, and the app
+loads nothing from any other origin at runtime (no CDNs, fonts or analytics).
+
+## 12. Testing approach
+
+- `testcart/` is a GPL test cartridge written for this project (C, built with stock
+  `arm-none-eabi-gcc`): it shows held keys, the touch position, the lid state and a save
+  counter on its bottom screen, writes the counter to an EEPROM save when A is pressed, plays a
+  tone, and draws a 3D scene. Tests read its screen back as pixels, so they check the whole
+  path (touch → page → worker → core → game → framebuffer → test).
+- Rust tests (`core/tests/testcart.rs`): keys on both CPUs, touch and lid, EEPROM saves
+  written and reloaded, savestates round-trip including the embedded save, garbage and
+  mismatched savestates rejected, audio rate.
+- End-to-end in WebKit (`tests/e2e.test.mjs`, iPhone 13 emulation): see
+  [VERIFICATION.md](VERIFICATION.md). Each test fails on any console error.
+- The tests were checked against planted bugs: a save that's never flushed, a stale resume
+  point accepted, A mapped to B, an update applied mid-game, and a non-DS file accepted. Each
+  made the intended test fail.
+
+## 13. What was decided against
+
+- **Commercial-game testing here:** no legal source of commercial ROMs, and none was supplied.
+- **A JIT:** Dust is an interpreter; iOS doesn't allow web pages to generate native code
+  anyway (wasm is compiled once by the browser).
+- **Threads / cross-origin isolation:** section 1.
+- **A bundler, framework or npm runtime dependencies:** plain ES modules (about 1,600 lines of
+  JavaScript); nothing to update or audit, and the deployed files are the source files.

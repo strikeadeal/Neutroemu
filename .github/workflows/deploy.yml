@@ -1,0 +1,82 @@
+# Builds the Rust core to wasm, runs every test, and publishes site/ to GitHub Pages.
+# Every branch push runs the build and tests; only pushes to main also deploy.
+# One-time setting: repository Settings → Pages → Build and deployment → Source: GitHub Actions.
+name: Build, test and deploy
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Rust toolchain (pinned in rust-toolchain.toml)
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core
+
+      - name: ARM compiler for the test cartridge
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gcc-arm-none-eabi
+
+      - name: Build the test cartridge
+        run: testcart/build.sh
+
+      - name: Rust tests
+        run: cargo test --release --manifest-path core/Cargo.toml
+
+      - name: Build the site
+        run: scripts/build.sh
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - name: Unit tests
+        run: npm run test:unit
+
+      - name: WebKit for end-to-end tests
+        run: npx playwright install --with-deps webkit
+
+      - name: End-to-end tests (WebKit, iPhone emulation)
+        run: npm run test:e2e
+
+      - name: Benchmark (informational, never blocks a deploy)
+        continue-on-error: true
+        run: npm run bench -- --seconds 10
+
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: site
+
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
