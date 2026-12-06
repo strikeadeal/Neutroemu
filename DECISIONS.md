@@ -287,12 +287,30 @@ accessibility for no gain).
 
 ## 7. Viewport and safe areas
 
-- Lesson, *the standalone viewport is shorter than the screen*: with
-  `viewport-fit=cover` and a `black-translucent` status bar, iOS can report `innerHeight`
-  shorter than the screen in the installed app, leaving a dead strip at the bottom.
-  `fitViewport()` sizes the root to the physical screen in the current orientation when
-  running installed on a phone, and re-measures on resize, `orientationchange` (and 350 ms
-  later, because iOS reports stale sizes at first), `visualViewport` resize and `pageshow`.
+- Lesson, *the standalone viewport is shorter than the screen*: with `viewport-fit=cover`
+  and a `black-translucent` status bar, iOS sometimes shows the installed app's page shorter
+  than the screen by the status bar's height (793 of 852 pt on an iPhone), and paints the strip
+  below in the page's background colour.
+  - **First attempt, wrong:** the first version assumed the page still covered the whole
+    screen and sized the app to the physical screen. A screenshot from a real iPhone showed the
+    page really was cut at 793 pt, so the bottom 59 pt of controls (select, start) were out of
+    sight.
+  - **Now:** the app is exactly the area iOS shows (`position: fixed; inset: 0`), and
+    everything is laid out inside it. It's re-measured whenever that can change: a
+    `ResizeObserver` on the app, `orientationchange` (again 350 ms later, because iOS reports
+    stale sizes at first), `pageshow`, returning to the foreground, and closing a menu.
+  - When iOS shortens the view, nothing is cut off, and the player's background is the same
+    colour iOS paints in the strip, so it doesn't show as a band. When iOS gives the full
+    height back, the layout follows.
+  - A page can't draw into that strip, so it can't be removed from here.
+  - Settings shows the shown size against the screen size, to diagnose it on a phone.
+  - An e2e test runs the installed app in that shortened state.
+- Lesson, *menus must fit*: on an iPhone the menu sheet collapsed to a 71 pt strip (just its
+  padding), showing one option at a time. A percentage `max-height` inherited inside the
+  `<dialog>` resolved to 0 in iOS's WebKit. Linux WebKit resolves it correctly, so this
+  couldn't be reproduced here. The sheet now scrolls itself, with its height capped in pixels
+  from the measured view, and has no percentage heights inside. The e2e test checks that the
+  menu shows at least five options at once in portrait, landscape and the shortened state.
 - Safe areas: `env(safe-area-inset-*)` is read through a hidden probe element and passed to the
   layout, so screens and controls avoid the notch, Dynamic Island and home indicator in both
   orientations. Settings shows the measured screen size and insets, to check on a real phone.

@@ -254,6 +254,35 @@ test('controls still work after rotating and after leaving and re-entering a gam
   assert.deepEqual(errors, []);
 }));
 
+// The installed app on an iPhone, in the state seen on a real phone: iOS shows the page only
+// 793 pt tall on an 852 pt screen (it took off the status bar's 59 pt).
+test('installed app with a shortened view: nothing cut off, and the menu shows its options', T, () => withBrowser(async (b) => {
+  for (const [w, h, sw, sh] of [[393, 793, 393, 852], [393, 852, 393, 852], [852, 393, 393, 852]]) {
+    const ctx = await b.newContext({ viewport: { width: w, height: h }, screen: { width: sw, height: sh }, isMobile: true, hasTouch: true });
+    await ctx.addInitScript(() => Object.defineProperty(navigator, 'standalone', { get: () => true }));
+    const { page, errors } = await open(ctx);
+    await addCart(page);
+    const where = `${w}x${h}`;
+    const app = await page.evaluate(() => [document.getElementById('app').clientWidth, document.getElementById('app').clientHeight]);
+    assert.deepEqual(app, [w, h], `${where}: the app fills exactly what iOS shows`);
+    for (const r of await page.evaluate(() => window.neutro.state().regions)) {
+      assert.ok(r.x >= 0 && r.y >= 0 && r.x + r.w <= w && r.y + r.h <= h, `${where}: ${r.name} fully on screen`);
+    }
+    await menu(page);
+    // On the phone the sheet collapsed to its padding (71 pt) with one option visible at a time.
+    const sheet = await page.evaluate(() => {
+      const d = document.getElementById('sheet'), box = d.getBoundingClientRect();
+      const rows = [...d.querySelectorAll('.row')].filter((r) => { const b = r.getBoundingClientRect(); return b.top >= box.top && b.bottom <= Math.min(box.bottom, innerHeight); });
+      return { rows: rows.length, bottom: box.bottom, bodyMax: getComputedStyle(d.querySelector('.sheet-body')).maxHeight };
+    });
+    assert.ok(sheet.rows >= 5, `${where}: menu shows ${sheet.rows} options at once`);
+    assert.ok(sheet.bottom <= h + 1, `${where}: menu inside the visible area`);
+    assert.equal(sheet.bodyMax, 'none', 'no percentage height inside the sheet (iOS resolved it as 0)');
+    assert.deepEqual(errors, []);
+    await ctx.close();
+  }
+}));
+
 test('in-game saves are written within seconds and survive the app being killed, even with an older resume point', T, async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'neutro-profile-'));
   let ctx = await webkit.launchPersistentContext(dir, { ...PHONE });

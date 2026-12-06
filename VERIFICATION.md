@@ -30,8 +30,8 @@ If something fails, the version number in Settings plus what you saw is enough t
 
 ## Checked here, automatically
 
-Every push runs these (`.github/workflows/deploy.yml`); they also ran here. 11 Rust tests, 26
-unit tests and 10 end-to-end tests pass.
+Every push runs these (`.github/workflows/deploy.yml`); they also ran here. 11 Rust tests, 27
+unit tests and 11 end-to-end tests pass.
 
 **End-to-end, WebKit 26.6 with iPhone 13 emulation, site served under `/Neutroemu/`**
 (`tests/e2e.test.mjs`). Each test also fails on any console error or uncaught exception.
@@ -41,6 +41,7 @@ unit tests and 10 end-to-end tests pass.
 | Loads a game from a file | The file is checked, stored and started in a few taps; the first visit doesn't reload itself; ~60 fps; both screens drawn; a new page lists the game and starts it without the file |
 | Rejects a non-DS file | Clear message, nothing stored |
 | Touch controls | A on the face buttons; sliding from A to the d-pad releases A and presses Up; L; the keyboard; the touchscreen position reaches the game exactly |
+| Installed app, shortened view | With iOS showing the page 793 of 852 pt tall (as seen on an iPhone), the app fills exactly the shown area and every control is on screen; in that state, full-height portrait and landscape, the menu shows at least five options at once |
 | Rotation and re-entry | Six rotations, then both on-page screens are still drawn; controls work in landscape, after leaving and re-entering a game, and after rotating back |
 | Saves survive a kill | The save is written during play with no pause or exit; every browser process is then killed with `SIGKILL`; after a restart the save is intact, the older resume point is discarded, and the game keeps saving |
 | Backgrounding | Hiding the page pauses emulation (frames stop changing), writes the save and resume point; returning shows "Tap to continue", resumes, keeps saving; leaving and coming back resumes exactly |
