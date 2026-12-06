@@ -41,7 +41,7 @@ unit tests and 11 end-to-end tests pass.
 | Loads a game from a file | The file is checked, stored and started in a few taps; the first visit doesn't reload itself; ~60 fps; both screens drawn; a new page lists the game and starts it without the file |
 | Rejects a non-DS file | Clear message, nothing stored |
 | Touch controls | A on the face buttons; sliding from A to the d-pad releases A and presses Up; L; the keyboard; the touchscreen position reaches the game exactly |
-| Installed app, shortened view | With iOS showing the page 793 of 852 pt tall (as seen on an iPhone), the app fills exactly the shown area and every control is on screen; in that state, full-height portrait and landscape, the menu shows at least five options at once |
+| Installed app, shortened view | With iOS showing the page 793 of 852 pt tall (as seen on an iPhone), the app fills exactly the shown area and every control is on screen; in that state, full-height portrait and landscape, the menu shows at least five options at once, spans the screen, slides in, and opens with no row pre-selected; the launch-height fix is on and doesn't make a full-height page scroll |
 | Rotation and re-entry | Six rotations, then both on-page screens are still drawn; controls work in landscape, after leaving and re-entering a game, and after rotating back |
 | Saves survive a kill | The save is written during play with no pause or exit; every browser process is then killed with `SIGKILL`; after a restart the save is intact, the older resume point is discarded, and the game keeps saving |
 | Backgrounding | Hiding the page pauses emulation (frames stop changing), writes the save and resume point; returning shows "Tap to continue", resumes, keeps saving; leaving and coming back resumes exactly |
@@ -94,7 +94,10 @@ tests. See DECISIONS.md sections 1 and 3.
   only be judged by ear on the phone. The audio-session behaviour (silent switch) is iOS-only.
 - **Standalone mode.** Playwright can't run a Home Screen web app. The viewport fix, safe-area
   insets, status bar, splash and icon were reasoned from iOS's documented behaviour and the
-  unit-tested layout, not observed.
+  unit-tested layout, not observed. Above all, the launch-height fix (the app filling the
+  screen without a double tap first; DECISIONS.md section 7) can only be confirmed on a phone.
+  To check it: once the update has applied, close the app in the app switcher, then open it
+  from the Home Screen.
 - **iOS process death and real interruptions.** The kill test kills WebKit's processes on
   Linux; iOS suspends and kills differently. Calls, Siri, the lock screen and Control Centre
   were simulated with page-visibility events.

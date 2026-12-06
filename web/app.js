@@ -48,6 +48,9 @@ function openSheet(title, parts, onClose = null) {
   sheetBody.replaceChildren(h('h2', {}, title), ...parts);
   onSheetClose = onClose;
   if (!sheet.open) sheet.showModal();
+  // The sheet, not its first row, takes focus: iOS drew the focus ring on Resume as if chosen.
+  // Tab and a keyboard still reach every row.
+  sheet.focus();
   sheet.scrollTop = 0;
 }
 const closeSheet = () => sheet.open && sheet.close();
@@ -855,6 +858,8 @@ async function registerSW() {
 // ------------------------------------------------------------------------------- start
 
 (async function init() {
+  const standalone = navigator.standalone || matchMedia('(display-mode: standalone)').matches;
+  document.documentElement.classList.toggle('standalone', !!standalone); // the launch-height fix in app.css
   if (typeof OffscreenCanvas !== 'function' || typeof WebAssembly !== 'object') {
     $('#empty').hidden = false;
     $('#empty').replaceChildren(h('h2', {}, 'This iPhone needs an update'), h('p', {}, 'Neutroemu needs iOS 16.4 or later.'));
@@ -863,7 +868,6 @@ async function registerSW() {
   settings = { ...DEFAULTS, ...(await db.get('kv', 'settings')) };
   call('init', { version: VERSION }).catch((e) => toast(`Emulator failed to start: ${e.message}`, 8000));
   applySettings();
-  const standalone = navigator.standalone || matchMedia('(display-mode: standalone)').matches;
   $('#install-hint').hidden = standalone || !/iPhone|iPad/.test(navigator.userAgent);
   await renderLibrary();
   registerSW().catch(() => {});
