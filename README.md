@@ -96,9 +96,8 @@ the phone; you can set a different date and time per game in its options.
 
 ## Supported devices
 
-- **Needs iOS 16.4 or later** (the release that brought the web features it relies on, such as
-  canvases in workers for savestate thumbnails; older iOS is untested). Older iOS shows a message
-  instead of the library.
+- **Needs iOS 16.4 or later**, the release that added web features it relies on. On older
+  versions it shows a message instead of the library.
 - **Full speed target: iPhone 12 and later** (A14 chip or newer). On the test server the
   heaviest 3D test ran at 1.45–2× real time; iPhone 12 and later are faster than that server
   per core. *This is an estimate: no iPhone was available to measure. See
