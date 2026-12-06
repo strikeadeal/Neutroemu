@@ -30,7 +30,7 @@ If something fails, the version number in Settings plus what you saw is enough t
 
 ## Checked here, automatically
 
-Every push runs these (`.github/workflows/deploy.yml`); they also ran here. 11 Rust tests, 27
+Every push runs these (`.github/workflows/deploy.yml`); they also ran here. 11 Rust tests, 28
 unit tests and 11 end-to-end tests pass.
 
 **End-to-end, WebKit 26.6 with iPhone 13 emulation, site served under `/Neutroemu/`**
@@ -59,7 +59,8 @@ embedded save, rejection of bad savestates, audio at 32,768 Hz, save-type databa
 
 **Unit** (`tests/unit.test.mjs`): d-pad and face-button geometry, multi-touch and sliding, the
 stylus, controller mapping and remapping, layouts for five iPhone sizes in both orientations
-and both landscape modes (inside the safe area, screens not covered in the default layouts),
+and both landscape modes (inside the safe area, screens not covered in the default layouts; on
+an iPhone 14 Pro in landscape the screens span at least 90% of the usable width),
 ROM header and checksum parsing, banner icon decoding, save-file normalisation.
 
 ## Measured here

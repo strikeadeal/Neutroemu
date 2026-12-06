@@ -269,12 +269,19 @@ listeners.**
   safe area.
   - Portrait: screens stacked, controls below.
   - Landscape (default, changed after testing on a real iPhone): screens side by side across
-    the top at about 1.2-1.35x DS size, with a control deck below. The d-pad and face buttons
-    (120-140 pt) sit in the bottom corners where thumbs rest, and L/R sit right next to them.
+    the top at about 1.2-1.5x DS size, with a control deck below. The d-pad and face buttons
+    (112-140 pt) sit in the bottom corners where thumbs rest, and L/R sit right next to them.
+    The screens are sized first, over a 112 pt deck, and the pads take the height left over.
+    Sizing the pads first (126 pt on an iPhone 14 Pro) left the screens height-bound at 317 pt
+    with 51 pt of empty space beside each (reported from a 14 Pro). Now they're 339 pt and span
+    92% of the safe width. The remaining side bars are iOS's 59 pt safe-area margins around the
+    Dynamic Island, which the game shouldn't sit under. 112 pt still gives about 139 pt of touch
+    area with the 12% extra reach below. Filling the width completely would need 93 pt pads.
     The first version stacked the screens in a centre column, which caps them at about 0.97x
     on a 393 pt tall screen. It also filled the side columns with a 190 pt d-pad and face
     cluster, so every press was a long reach. The unit tests now require the default landscape
-    screens to be at least 1.15x and the pads at most 150 pt, in the lower half, at the sides.
+    screens to be at least 1.15x and the pads at most 150 pt, in the lower half, at the sides,
+    and on a 14 Pro the screens to span at least 90% of the safe width.
   - Landscape, stacked: still available (Menu → Screens side by side, off), with the same
     compact pads.
   - The d-pad and face buttons also respond 12% past their drawn edge, so a drifting thumb

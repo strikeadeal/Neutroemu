@@ -105,7 +105,7 @@ const DEVICES = [
   ['iPhone SE (3rd gen)', 375, 667, { t: 20, r: 0, b: 0, l: 0 }],
   ['iPhone 13 mini', 375, 812, { t: 50, r: 0, b: 34, l: 0 }],
   ['iPhone 13/14', 390, 844, { t: 47, r: 0, b: 34, l: 0 }],
-  ['iPhone 15 Pro', 393, 852, { t: 59, r: 0, b: 34, l: 0 }],
+  ['iPhone 14 Pro / 15 Pro', 393, 852, { t: 59, r: 0, b: 34, l: 0 }],
   ['iPhone 15 Pro Max', 430, 932, { t: 59, r: 0, b: 34, l: 0 }],
 ];
 const rot = ([n, w, h, i]) => [`${n} landscape`, h, w, { t: 0, r: i.t, b: i.b ? 21 : 0, l: i.t }];
@@ -131,7 +131,8 @@ for (const [name, W, H, ins] of [...DEVICES, ...DEVICES.map(rot)]) {
       for (let i = 0; i < ctls.length; i++) for (let j = i + 1; j < ctls.length; j++) {
         assert.ok(!overlap(ctls[i][1], ctls[j][1]), `${ctls[i][0]} overlaps ${ctls[j][0]}`);
       }
-      assert.ok(L.controls.dpad.w >= 120 && L.controls.face.w >= 120, 'pads are thumb-sized');
+      const minPad = W > H && mode === 'wide' ? 112 : 120; // the wide deck trades a little pad for screen
+      assert.ok(L.controls.dpad.w >= minPad && L.controls.face.w >= minPad, `pads are thumb-sized (${L.controls.dpad.w})`);
       if (W > H) {
         // Landscape: compact pads (a 190 pt d-pad made every press a long reach), and the
         // default layout's screens clearly bigger than the stacked column's.
@@ -145,6 +146,12 @@ for (const [name, W, H, ins] of [...DEVICES, ...DEVICES.map(rot)]) {
     });
   }
 }
+
+test('layout: iPhone 14 Pro landscape uses the width (screens were 317 pt with 51 pt bars beside them)', () => {
+  const ins = { t: 0, r: 59, b: 21, l: 59 };
+  const L = computeLayout(852, 393, ins);
+  assert.ok(L.top.w + L.bottom.w >= 0.9 * (852 - 59 - 59), `screens span ${L.top.w + L.bottom.w} of 734 pt`);
+});
 
 test('layout: swap puts the touchscreen where the top screen was', () => {
   const a = computeLayout(390, 844, { t: 47, r: 0, b: 34, l: 0 });
