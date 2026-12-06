@@ -1,0 +1,8 @@
+/core/target/
+/testcart/build/
+/site/
+/node_modules/
+/test-results/
+*.nds
+*.sav
+*.dsv

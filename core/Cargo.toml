@@ -1,0 +1,28 @@
+[package]
+name = "neutro-core"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+dust-core = { path = "../dust/core" }
+dust-soft-2d = { path = "../dust/render/soft-2d" }
+dust-soft-3d = { path = "../dust/render/soft-3d" }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+debug = false
+
+[profile.dev]
+opt-level = 1
+panic = "abort"
+
+# Own workspace, separate from Dust's (which includes the desktop/wgpu frontends we don't build).
+[workspace]
