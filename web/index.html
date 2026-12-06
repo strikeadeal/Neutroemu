@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Neutroemu">
+<meta name="theme-color" content="#1b2130">
+<meta name="format-detection" content="telephone=no">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="icon" type="image/png" href="icons/icon-192.png">
+<link rel="stylesheet" href="app.css">
+<title>Neutroemu</title>
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<div id="app">
+  <div id="safe-probe" aria-hidden="true"></div>
+
+  <main id="library">
+    <header class="lib-head">
+      <h1>Neutroemu</h1>
+      <button id="update" class="pill accent" hidden>Update ready, restart</button>
+      <button id="settings-btn" class="icon-btn" aria-label="Settings">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>
+      </button>
+    </header>
+    <p id="install-hint" class="hint" hidden>To install: tap Share, then Add to Home Screen. The installed app keeps its own saves, separate from Safari's.</p>
+    <ul id="games" class="games"></ul>
+    <section id="empty" class="empty" hidden>
+      <h2>Add your game</h2>
+      <p>Choose a <b>.nds</b> file from Files. It stays on this phone: nothing is uploaded, and you only need to add it once.</p>
+    </section>
+    <label class="add-btn" id="add-label">
+      <input type="file" id="add-file">
+      <span>Add a game</span>
+    </label>
+    <p id="backup-line" class="backup-line"></p>
+  </main>
+
+  <section id="player" hidden aria-label="Game">
+    <canvas id="top" width="256" height="192" aria-label="Top screen"></canvas>
+    <canvas id="bottom" width="256" height="192" aria-label="Touchscreen"></canvas>
+    <div id="lid-cover" hidden><span>Lid closed. Tap to open.</span></div>
+
+    <div class="ctl key" data-name="L">L</div>
+    <div class="ctl key" data-name="R">R</div>
+    <div class="ctl key small" data-name="select">select</div>
+    <div class="ctl key small" data-name="start">start</div>
+    <div class="ctl dpad" data-name="dpad">
+      <i data-dir="up"></i><i data-dir="down"></i><i data-dir="left"></i><i data-dir="right"></i><b></b>
+    </div>
+    <div class="ctl face" data-name="face">
+      <i data-btn="x">X</i><i data-btn="y">Y</i><i data-btn="a">A</i><i data-btn="b">B</i>
+    </div>
+    <button class="ctl round" data-name="menu" aria-label="Menu"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 8h14M5 12h14M5 16h14"/></svg></button>
+    <button class="ctl round" data-name="ff" aria-label="Fast-forward"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6l7 6-7 6zM12 6l7 6-7 6z"/></svg></button>
+    <button class="ctl round" data-name="mic" aria-label="Blow into the microphone (hold)"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M6 11a6 6 0 0 0 12 0M12 17v4"/></svg></button>
+
+    <div id="stats" hidden></div>
+    <div id="status" hidden></div>
+    <button id="paused" hidden><span>Paused</span><small>Tap to continue</small></button>
+  </section>
+
+  <dialog id="sheet"><div class="sheet-body"></div></dialog>
+  <div id="toast" role="status" aria-live="polite"></div>
+  <input type="file" id="pick-file" hidden>
+</div>
+</body>
+</html>

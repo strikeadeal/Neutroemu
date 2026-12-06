@@ -221,17 +221,16 @@ impl Core {
     /// Savestate layout: [u32 LE save length][save bytes][Dust savestate]. Including the cartridge
     /// save keeps the game's RAM and its save memory consistent when a state is loaded.
     pub fn save_state(&mut self) -> &[u8] {
-        let mut out = std::mem::take(&mut self.scratch);
-        out.clear();
-        let save = self.emu.ds_slot.spi.contents();
-        out.extend_from_slice(&(save.len() as u32).to_le_bytes());
-        out.extend_from_slice(save);
-        // ponytail: Dust's savestate writer can only fail on internal invariant breaks; an empty
-        // state is reported to the caller as failure.
-        if PersistentWriteSavestate::new(&mut out).store(&mut self.emu).is_err() {
-            out.clear();
+        // Dust's writer records absolute offsets in its buffer, so it gets its own Vec.
+        let mut state = Vec::new();
+        let ok = PersistentWriteSavestate::new(&mut state).store(&mut self.emu).is_ok();
+        self.scratch.clear();
+        if ok {
+            let save = self.emu.ds_slot.spi.contents();
+            self.scratch.extend_from_slice(&(save.len() as u32).to_le_bytes());
+            self.scratch.extend_from_slice(save);
+            self.scratch.extend_from_slice(&state);
         }
-        self.scratch = out;
         &self.scratch
     }
 

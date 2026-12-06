@@ -33,12 +33,15 @@ int main(void) {
     R16(0x04000488) = (uint16_t)(0x10000 - 16756991 / (440 * 8));
     R32(0x04000480) = 24 | (64 << 16) | (3 << 24) | (3u << 29) | (1u << 31);
 
+    /* The pen-down bit in EXTKEYIN only works while the touchscreen controller's last command
+     * left its power-down bits at 00, so make every last command of a read end that way. */
+    tsc(0x90);
     IE = 1; /* VBlank, used only to wake from halt */
     DISPSTAT |= 1 << 3;
     for (;;) {
         uint32_t ext = EXTKEYIN;
         SHARED[SH_EXTKEYS] = ext;
-        SHARED[SH_TOUCH] = (ext & 0x40) ? 0xFFFFFFFF : (tsc(0xD1) | tsc(0x91) << 16);
+        SHARED[SH_TOUCH] = (ext & 0x40) ? 0xFFFFFFFF : (tsc(0x91) << 16 | tsc(0xD0));
         SHARED[SH_FRAMES7]++;
 #ifdef STRESS
         while (VCOUNT != 192) {} /* busy, as a worst case */
