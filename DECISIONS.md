@@ -216,11 +216,23 @@ IndexedDB (`kv`) and only passed into the emulator.
    older save than the one stored. On load the worker compares the two byte for byte and, if
    they differ, discards the resume point and cold-boots from the newer save. (This was a real
    data-loss bug in the first version; the kill test covers it.)
+   The reverse also happens: if the save write at a pause fails (full storage, a lost
+   connection) but the resume point is written, the resume point holds the *newer* save, and
+   discarding it lost that progress. So each save write and resume point carries a generation
+   number (one more per save write attempt, kept by the worker). On load, a resume point with a
+   higher generation than the stored save has its save stored first, then resumes. Records from
+   before this have no generation and keep the old rule. (Found by the review; tested by
+   injecting write failures into a copy of the site.)
 4. **Earlier saves:** a copy of the save is kept before anything replaces it (game start,
    import, restore, loading a savestate), the last 8 per game.
 5. **Files you keep:** a whole-library JSON backup and per-game `.sav` export/import (raw
    save, compatible with other emulators; `.dsv` footers are stripped on import). The library
-   shows when saves changed since the last backup.
+   shows when saves changed since the last backup. A backup counts only once the file has been
+   shared or downloaded: opening the backup sheet and closing it doesn't clear the reminder.
+   Restoring a backup while a game is loaded leaves the game first. While a game runs, the
+   worker's emulated save chip is the true copy and every pause writes it out, so a restore
+   written behind its back was overwritten at the next pause (a new install was hit hardest:
+   adding a game starts it, so the restore was replaced by a blank save).
 6. **Storage:** IndexedDB, with `navigator.storage.persist()` requested when a game is added.
    The game file is stored as 8 MB byte chunks, not a Blob: WebKit refuses Blobs in IndexedDB
    in Private Browsing (and in Playwright's WebKit).

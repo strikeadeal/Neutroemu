@@ -77,18 +77,19 @@ function pickFile() {
 }
 
 // iOS only lets the share sheet open straight from a tap, so files are prepared first and
-// then offered with a button.
-function offerFile(blob, name, title, note) {
+// then offered with a button. `onSaved` runs only once the file has been handed over.
+function offerFile(blob, name, title, note, onSaved) {
   const file = new File([blob], name, { type: blob.type || 'application/octet-stream' });
   openSheet(title, [
     note ? h('p', {}, note) : null,
     group(row('Save to Files or share…', name, async () => {
       if (navigator.canShare?.({ files: [file] })) {
-        try { await navigator.share({ files: [file] }); closeSheet(); return; } catch (e) { if (e.name === 'AbortError') return; }
+        try { await navigator.share({ files: [file] }); onSaved?.(); closeSheet(); return; } catch (e) { if (e.name === 'AbortError') return; }
       }
       const a = h('a', { href: URL.createObjectURL(file), download: name });
       document.body.append(a); a.click(); a.remove();
       setTimeout(() => URL.revokeObjectURL(a.href), 60_000);
+      onSaved?.();
       closeSheet();
     })),
   ]);
@@ -674,12 +675,13 @@ async function backupAll() {
     return { id, name: g?.name ?? id, code: g?.code ?? null, saveType: s.saveType ?? null, updatedAt: s.updatedAt, data: b64.enc(s.data) };
   }));
   if (!saves.length) return toast('There are no saves to back up yet.');
-  const json = JSON.stringify({ format: 'neutroemu-backup', version: 1, exportedAt: Date.now(), app: VERSION, saves });
+  const exportedAt = Date.now();
+  const json = JSON.stringify({ format: 'neutroemu-backup', version: 1, exportedAt, app: VERSION, saves });
   const date = new Date().toISOString().slice(0, 10);
+  // Counts as a backup only once the file is saved or shared, not when this sheet opens.
   offerFile(new Blob([json], { type: 'application/json' }), `neutroemu-saves-${date}.json`, 'Back up saves',
-    `${saves.length} save${saves.length > 1 ? 's' : ''}. Keep the file somewhere other than this phone, like iCloud Drive.`);
-  setSetting('lastBackupAt', Date.now());
-  renderBackupLine();
+    `${saves.length} save${saves.length > 1 ? 's' : ''}. Keep the file somewhere other than this phone, like iCloud Drive.`,
+    () => { setSetting('lastBackupAt', exportedAt); renderBackupLine(); });
 }
 
 async function restoreBackup() {
@@ -688,6 +690,9 @@ async function restoreBackup() {
   try {
     const j = JSON.parse(await f.text());
     if (j.format !== 'neutroemu-backup' || !Array.isArray(j.saves)) throw new Error('That file isn’t a Neutroemu backup. To import a single .sav, use the game’s options.');
+    // A running game holds its save in memory and writes it at every pause, which would undo
+    // the restore. Leave it first: that writes its save, which is then kept under Earlier saves.
+    if (current) await exitGame();
     for (const s of j.saves) {
       const data = normaliseSave(b64.dec(s.data));
       await db.backupSave(s.id, 'before restoring a backup');

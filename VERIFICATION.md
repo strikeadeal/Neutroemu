@@ -31,7 +31,7 @@ If something fails, the version number in Settings plus what you saw is enough t
 ## Checked here, automatically
 
 Every push runs these (`.github/workflows/deploy.yml`); they also ran here. 11 Rust tests, 28
-unit tests and 11 end-to-end tests pass.
+unit tests and 13 end-to-end tests pass.
 
 **End-to-end, WebKit 26.6 with iPhone 13 emulation, site served under `/Neutroemu/`**
 (`tests/e2e.test.mjs`). Each test also fails on any console error or uncaught exception.
@@ -46,7 +46,9 @@ unit tests and 11 end-to-end tests pass.
 | Saves survive a kill | The save is written during play with no pause or exit; every browser process is then killed with `SIGKILL`; after a restart the save is intact, the older resume point is discarded, and the game keeps saving |
 | Backgrounding | Hiding the page pauses emulation (frames stop changing), writes the save and resume point; returning shows "Tap to continue", resumes, keeps saving; leaving and coming back resumes exactly |
 | Savestates | Save, change, load: the game and its in-game save roll back; the replaced save is kept under Earlier saves |
-| Export and import | Whole-library backup file downloads and restores; per-game `.sav` is the raw 8 KB EEPROM image and imports back |
+| Export and import | Whole-library backup file downloads and restores; closing the backup sheet without saving the file keeps the backup reminder; per-game `.sav` is the raw 8 KB EEPROM image and imports back |
+| Restore during a game | Restoring from the game's menu leaves the game first, so the restored save stays after leaving and is what the game loads; the replaced save is kept under Earlier saves; the same on a new install, where adding the game starts it |
+| Failed save write | With save writes failing (injected in a copy of the site), the game saves, the failure is reported, the app is switched away from and closed; on relaunch the progress comes back from the resume point and is stored |
 | Offline | After the first launch, with the server refusing every request, the app opens and a stored game starts and runs at full speed |
 | Updates | A new deploy installs in the background during play without reloading or interrupting the game; after exiting to the library the update applies and the library and game are kept |
 
