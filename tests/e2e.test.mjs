@@ -52,8 +52,10 @@ async function untilPlaying(page) {
   if (await page.isVisible('#paused')) await page.click('#paused');
   await page.waitForFunction(() => window.neutro.state().playing);
   // The cart ignores input until it has booted and drawn its panel, like a real game.
-  // Its "save loaded" box is drawn (grey or green, not background) just before its input loop.
-  await until(page, async () => { const [r, g] = await pixel(page, 'bottom', 16, 64); return g > 0x10 || r > 0x10; }, 'the cart to boot');
+  // Wait for the last of the 16 counter boxes (grey or green, not background): the main loop
+  // draws them on its first pass. Waiting only for the "save loaded" box, drawn just before the
+  // loop, left a frame or two in which the counter still read 0 (failed CI once).
+  await until(page, async () => { const [r, g] = await pixel(page, 'bottom', 8 + 15 * 15 + 6, 38); return g > 0x10 || r > 0x10; }, 'the cart to boot');
 }
 
 async function addCart(page) {
