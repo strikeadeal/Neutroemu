@@ -151,8 +151,15 @@ from the in-game save, which is stored separately and never affected.
 **Call: everything heavy in one dedicated worker, the page only does input and layout.**
 
 - `emu-worker.js` owns the wasm instance. It paces frames with `setTimeout` against the DS's
-  59.83 Hz, catches up by at most 4 frames, and resynchronises after a stall instead of
-  fast-forwarding. Each finished frame (both screens, 384 KB) is copied into one of two
+  59.83 Hz and resynchronises after a stall instead of fast-forwarding. When frames are due
+  it runs them back to back for at most 8 ms, then reads its messages (input, menu) before
+  carrying on. It carries on through a `MessageChannel`, because a chained `setTimeout(0)`
+  waits about 4 ms in a WebKit worker (measured), which would cost fast-forward a third of
+  its speed. The first version ran up to 4 × the fast-forward multiple of frames per batch.
+  On the stress cart that left input waiting 50-150 ms behind the batch when
+  fast-forwarding; now it's 8-16 ms, at the same speed. A press and release that both
+  arrive between two frames are latched, so the game still sees the press for one frame.
+  Each finished frame (both screens, 384 KB) is copied into one of two
   buffers that ping-pong between worker and page: the page draws it with `putImageData` and
   sends the buffer back. If both buffers are out because the page is busy, that frame just
   isn't shown; emulation and sound carry on and memory stays bounded. Audio goes from the
@@ -366,6 +373,11 @@ accessibility for no gain).
   firing is harmless. `blur` (Control Centre) releases held buttons so nothing sticks.
 - Coming back shows "Paused, tap to continue" instead of resuming by itself: the player may
   not be ready, and the tap is also what iOS needs to restart audio.
+- The in-game menu doesn't wait for the pause to be written: emulation stops at once and the
+  menu shows while the save and the 5 MB resume point are written (it used to wait about
+  90 ms in the container for that, longer on a phone). The worker handles messages one at a
+  time, in order, so anything chosen in the menu (Resume, savestates, Exit) runs only after
+  that write. That keeps the resume point and the save written with it from the same moment.
 - Screen Wake Lock is held while playing (feature-detected) so the phone doesn't dim and lock
   mid-game.
 - Tested: the backgrounding test checks the pause, that emulation really stops, the save and
@@ -388,7 +400,8 @@ accessibility for no gain).
   build up into gaps or overflow, and the main thread is never involved. If the buffer runs dry
   it waits until it's refilled to the target before playing again (a clean gap rather than a
   burst of crackle), and counts the underrun (shown with Settings → Show stats).
-- Fast-forward mutes audio rather than speeding it up.
+- Fast-forward mutes audio rather than speeding it up. Turning it on or off resets the
+  buffer, so the sound stops at once and the deliberate silence isn't counted as an underrun.
 
 Alternatives: scheduling `AudioBufferSourceNode`s from the page (Dust's approach): every
 main-thread hiccup becomes a click. `ScriptProcessorNode`: deprecated and runs on the main

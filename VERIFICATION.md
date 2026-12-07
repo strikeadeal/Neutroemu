@@ -31,7 +31,7 @@ If something fails, the version number in Settings plus what you saw is enough t
 ## Checked here, automatically
 
 Every push runs these (`.github/workflows/deploy.yml`); they also ran here. 11 Rust tests, 28
-unit tests and 13 end-to-end tests pass.
+unit tests and 16 end-to-end tests pass.
 
 **End-to-end, WebKit 26.6 with iPhone 13 emulation, site served under `/Neutroemu/`**
 (`tests/e2e.test.mjs`). Each test also fails on any console error or uncaught exception.
@@ -49,6 +49,9 @@ unit tests and 13 end-to-end tests pass.
 | Export and import | Whole-library backup file downloads and restores; closing the backup sheet without saving the file keeps the backup reminder; per-game `.sav` is the raw 8 KB EEPROM image and imports back |
 | Restore during a game | Restoring from the game's menu leaves the game first, so the restored save stays after leaving and is what the game loads; the replaced save is kept under Earlier saves; the same on a new install, where adding the game starts it |
 | Failed save write | With save writes failing (injected in a copy of the site), the game saves, the failure is reported, the app is switched away from and closed; on relaunch the progress comes back from the resume point and is stored |
+| Quick taps | A press and release sent back to back, before the next frame, still reach the game: five instant taps count five |
+| Fast-forward | On the stress cart at 6×, the worker answers a message in under 30 ms (median; it was about 50-90 ms) while running faster than real time; turning fast-forward on and off adds no audio underrun |
+| Menu during a slow write | With resume-point writes delayed 1.5 s (injected), the menu still opens at once; Resume keeps emulation stopped until the write lands, then runs |
 | Offline | After the first launch, with the server refusing every request, the app opens and a stored game starts and runs at full speed |
 | Updates | A new deploy installs in the background during play without reloading or interrupting the game; after exiting to the library the update applies and the library and game are kept |
 

@@ -20,8 +20,18 @@ let img = [], audioPort = null;
 // WebKit's web process when the canvases were resized, e.g. on rotation: seen in WebKit 26.6.)
 const FRAME_BYTES = 256 * 384 * 4;
 const frameBufs = [new ArrayBuffer(FRAME_BYTES), new ArrayBuffer(FRAME_BYTES)];
-let running = false, fast = 1, timer = 0, next = 0;
-let keys = 0, touch = -1;
+let running = false, fast = 1, timer = 0, next = 0, runId = 0;
+// Held keys and touch, plus presses and touch made since the last frame: a tap whose press and
+// release both arrive between two frames still reaches the game for one frame.
+let keys = 0, touch = -1, pressed = 0, tapped = -1;
+// Frames run back to back for at most this long before the worker reads its messages (input,
+// menu). Before, a batch was up to 4 × fast frames: 50-150 ms of lag when fast-forwarding a
+// demanding game.
+const BATCH_MS = 8;
+// Continues the loop at once when frames are due. setTimeout(0) waits about 4 ms in a WebKit
+// worker once chained, which would cost fast-forward a third of its speed.
+const soon = new MessageChannel();
+soon.port1.onmessage = (e) => { if (e.data === runId) loop(); };
 let firstDirty = 0, lastDirty = 0, saving = Promise.resolve();
 // Generation of the save in memory: one more for every write attempt. Stored with the save and
 // with the resume point, so a resume point can tell whether its save ever reached the saves store.
@@ -139,7 +149,9 @@ function draw() {
 
 function frame() {
   const t = performance.now();
-  x.nx_set_input(keys, touch);
+  x.nx_set_input(keys | pressed, touch >= 0 ? touch : tapped);
+  pressed = 0;
+  tapped = -1;
   if (x.nx_run_frame()) post({ type: 'shutdown' });
   const n = x.nx_audio_len();
   if (n && fast === 1 && audioPort) {
@@ -163,7 +175,7 @@ function loop() {
   let ran = 0;
   try {
     x.nx_set_clock(localSeconds());
-    while (now >= next && ran < 4 * fast) {
+    while (now >= next && performance.now() - now < BATCH_MS) {
       frame();
       ran++;
       next += FRAME_MS / fast;
@@ -177,19 +189,24 @@ function loop() {
     if (stats.since) post({ type: 'stats', fps: (stats.frames * 1000) / (now - stats.since), busy: stats.busyMs / Math.max(1, stats.frames) });
     stats = { frames: 0, busyMs: 0, since: now };
   }
-  timer = setTimeout(loop, Math.max(0, next - performance.now()));
+  const wait = next - performance.now();
+  if (wait > 0) timer = setTimeout(loop, wait);
+  else soon.port2.postMessage(runId);
 }
 
 function start() {
   if (!x || running) return;
   running = true;
   next = performance.now();
+  pressed = 0; // anything latched while stopped is stale
+  tapped = -1;
   stats = { frames: 0, busyMs: 0, since: 0 };
   loop();
 }
 
 function stop() {
   running = false;
+  runId++; // drops a continuation already posted to `soon`
   clearTimeout(timer);
   timer = 0;
 }
@@ -263,7 +280,12 @@ const handlers = {
   audio({ port }) { audioPort = port; },
   async load(m) { return load(m); },
   run({ on }) { on ? start() : stop(); },
-  input(m) { keys = m.keys; touch = m.touch; },
+  input(m) {
+    pressed |= m.keys & ~keys;
+    if (m.touch >= 0) tapped = m.touch;
+    keys = m.keys;
+    touch = m.touch;
+  },
   speed({ mult }) { fast = mult; next = performance.now(); },
   lid({ closed }) { x?.nx_set_lid(closed ? 1 : 0); },
   mic({ on }) { x?.nx_set_mic(on ? 1 : 0); },
@@ -304,13 +326,20 @@ const handlers = {
 };
 
 // Requests carry an `rid`; the reply echoes it with `result` or `error`.
-self.onmessage = async (e) => {
+// Messages are handled one at a time, in order: the page doesn't wait for a pause to be written
+// before showing the menu, so whatever is chosen there (resume, savestates, exit) must queue
+// behind that write. Returned frame buffers skip the queue: they never affect the game.
+let queue = Promise.resolve();
+self.onmessage = (e) => {
   const m = e.data;
-  try {
-    const result = await handlers[m.type](m);
-    if (m.rid) post({ rid: m.rid, result });
-  } catch (err) {
-    if (m.rid) post({ rid: m.rid, error: err.message, code: err.code });
-    else post({ type: 'error', message: err.message });
-  }
+  if (m.type === 'frameBack') return handlers.frameBack(m);
+  queue = queue.then(async () => {
+    try {
+      const result = await handlers[m.type](m);
+      if (m.rid) post({ rid: m.rid, result });
+    } catch (err) {
+      if (m.rid) post({ rid: m.rid, error: err.message, code: err.code });
+      else post({ type: 'error', message: err.message });
+    }
+  });
 };

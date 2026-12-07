@@ -356,6 +356,9 @@ function toggleFastForward(on = !ffOn) {
   ffOn = on;
   ctl.ff.toggleAttribute('data-on', on);
   send('speed', { mult: on ? settings.ffMult : 1 });
+  // Fast-forward is silent (the worker sends no audio): reset the buffer so it goes quiet at once
+  // and the deliberate gap isn't counted as an underrun.
+  audioReset();
 }
 
 let lidClosed = false;
@@ -711,7 +714,9 @@ async function restoreBackup() {
 
 async function openMenu() {
   if (!current || sheet.open) return;
-  await pausePlay(false);
+  // Emulation stops at once; the save and resume point are written while the menu shows (the
+  // worker queues anything chosen there behind that write).
+  pausePlay(false);
   const landscape = app.clientWidth > app.clientHeight;
   openSheet(current.name, [
     group(

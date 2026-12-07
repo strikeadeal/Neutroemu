@@ -14,6 +14,7 @@ import { serve } from './serve.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const CART = path.join(ROOT, 'testcart/build/testcart.nds');
+const STRESS = path.join(ROOT, 'testcart/build/testcart-stress.nds'); // both CPUs busy all frame: a demanding game
 const URL_ = 'http://localhost:8126/Neutroemu/';
 const PHONE = devices['iPhone 13'];
 const T = { timeout: 60_000 }; // per test, so one hang can't stall the run
@@ -168,20 +169,34 @@ async function restoreFrom(page, file) {
   await chooser.setFiles(file);
 }
 
-// A copy of the site whose db.js fails writes to the stores named over a BroadcastChannel, in the
-// page and the worker alike, so the shipped code needs no test hook.
-function siteWithFailingWrites() {
+// A copy of the site whose db.js writes can be made to fail or to be slow, per store, from the
+// test over a BroadcastChannel (page and worker alike), so the shipped code needs no test hook.
+function siteWithFaultyStorage() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'neutro-fault-'));
   fs.cpSync(path.join(ROOT, 'site'), dir, { recursive: true });
   const file = path.join(dir, 'db.js'), src = fs.readFileSync(file, 'utf8');
-  const put = 'export const put = (store, value, key) => tx(';
+  const put = 'export const put = (';
   assert.ok(src.includes(put), 'db.js still has the put this test wraps');
-  fs.writeFileSync(file, src.replace(put, `const failing = new Set();
-new BroadcastChannel('test-fault').onmessage = (e) => { failing.clear(); for (const s of e.data) failing.add(s); };
-export const put = (store, value, key) => failing.has(store) ? Promise.reject(new Error('injected write failure')) : tx(`));
+  fs.writeFileSync(file, `${src.replace(put, 'const realPut = (')}
+let fault = {};
+new BroadcastChannel('test-fault').onmessage = (e) => { fault = e.data; };
+export async function put(store, value, key) {
+  if (fault.delay?.[store]) await new Promise((r) => setTimeout(r, fault.delay[store]));
+  if (fault.fail?.includes(store)) throw new Error('injected write failure');
+  return realPut(store, value, key);
+}
+`);
   return dir;
 }
-const failWrites = (page, stores) => page.evaluate((s) => new BroadcastChannel('test-fault').postMessage(s), stores);
+// { fail: [stores] } and/or { delay: { store: ms } }; {} clears.
+const setFault = (page, f) => page.evaluate((f) => new BroadcastChannel('test-fault').postMessage(f), f);
+// Checksum of the top screen as shown on the page (unlike a screenshot, which asks the worker).
+const shownTop = (page) => page.evaluate(() => {
+  const d = document.getElementById('top').getContext('2d').getImageData(0, 0, 256, 192).data;
+  let sum = 0;
+  for (let i = 0; i < d.length; i += 4) sum = (sum * 31 + d[i] + (d[i + 1] << 8) + (d[i + 2] << 16)) >>> 0;
+  return sum;
+});
 
 async function pressA(page, times = 1) {
   for (let i = 0; i < times; i++) {
@@ -527,7 +542,7 @@ test('restoring a backup from the game’s menu leaves the game first, so the re
 }));
 
 test('a save write that fails just before a pause is recovered from the resume point', T, async () => {
-  const server2 = await serve(8127, siteWithFailingWrites());
+  const server2 = await serve(8127, siteWithFaultyStorage());
   const b = await webkit.launch();
   try {
     const ctx = await b.newContext({ ...PHONE });
@@ -540,13 +555,13 @@ test('a save write that fails just before a pause is recovered from the resume p
 
     // The next save writes fail (a full phone, a lost storage connection): the game reaches
     // counter 2, the player is told, then switches away. Only the resume point gets written.
-    await failWrites(page, ['saves']);
+    await setFault(page, { fail: ['saves'] });
     await pressA(page);
     await until(page, async () => (await page.textContent('#toast')).includes('Couldn’t write the save'), 'the failure reported');
     await setHidden(page, true);
     await until(page, () => page.evaluate((id) => window.neutro.db.get('states', [id, 0]).then(Boolean), id), 'resume point written');
     assert.equal(await savedCounter(page, id), 1, 'the stored save is still the older one');
-    await failWrites(page, []);
+    await setFault(page, {});
     await page.close(); // iOS kills the suspended app
 
     // Next launch: the resume point holds the only copy of counter 2. It must not be dropped as stale.
@@ -556,6 +571,90 @@ test('a save write that fails just before a pause is recovered from the resume p
     assert.deepEqual(await counterBits(again.page), [false, true, false, false], 'resumed with counter 2');
     assert.equal(await savedCounter(again.page, id), 2, 'counter 2 is now the stored save');
     assert.deepEqual([...errors, ...again.errors], []);
+  } finally {
+    await b.close();
+    server2.closeAllConnections();
+    server2.close();
+  }
+});
+
+test('a tap shorter than a frame still reaches the game', T, () => withBrowser(async (b) => {
+  const { page, errors } = await open(await b.newContext({ ...PHONE }));
+  await addCart(page);
+  await chooseSaveType(page);
+  const { id } = await state(page);
+  // Press and release back to back: both reach the worker before the next frame runs.
+  for (let i = 0; i < 5; i++) {
+    await page.keyboard.press('KeyX');
+    await page.waitForTimeout(150);
+  }
+  await until(page, async () => (await savedCounter(page, id)) === 5, 'all five taps counted');
+  assert.deepEqual(errors, []);
+}));
+
+test('fast-forward keeps the controls responsive, and its silence isn’t counted as an underrun', T, () => withBrowser(async (b) => {
+  const { page, errors } = await open(await b.newContext({ ...PHONE }));
+  await page.setInputFiles('#add-file', STRESS);
+  await untilPlaying(page);
+  await menu(page, 'Settings');
+  await page.selectOption('#sheet select[aria-label="Fast-forward speed"]', '6');
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => window.neutro.state().playing);
+  const audio = () => page.evaluate(() => window.neutro.state().audioStats);
+  await until(page, async () => (await audio()).underruns !== undefined, 'an audio report');
+  const underruns = (await audio()).underruns;
+
+  const ff = await region(page, 'ff');
+  await page.mouse.click(ff.x, ff.y);
+  await page.waitForTimeout(1500);
+  // How long the worker takes to answer a message: what a button press waits for.
+  const replies = await page.evaluate(async () => {
+    const t = [];
+    for (let i = 0; i < 15; i++) {
+      const t0 = performance.now();
+      await window.neutro.call('clockOffset');
+      t.push(performance.now() - t0);
+      await new Promise((r) => setTimeout(r, 37));
+    }
+    return t.sort((a, b) => a - b);
+  });
+  const fastFps = await page.evaluate(() => window.neutro.state().lastStats.fps);
+  assert.ok(replies[7] < 30, `median reply while fast-forwarding: ${replies[7].toFixed(0)} ms (was about 50)`);
+  assert.ok(fastFps > 75, `fast-forward runs faster than real time (${fastFps.toFixed(0)} fps)`);
+
+  await page.mouse.click(ff.x, ff.y);
+  await page.waitForTimeout(2500); // sound refills and plays again; the worklet reports each second
+  assert.equal((await audio()).underruns, underruns, 'no underrun from turning fast-forward on and off');
+  assert.deepEqual(errors, []);
+}));
+
+test('the menu opens at once, and Resume waits for the pause to be written', T, async () => {
+  const server2 = await serve(8128, siteWithFaultyStorage());
+  const b = await webkit.launch();
+  try {
+    const { page, errors } = await open(await b.newContext({ ...PHONE }), 'http://localhost:8128/Neutroemu/');
+    await addCart(page);
+    const { id } = await state(page);
+    const resumePoint = () => page.evaluate((id) => window.neutro.db.get('states', [id, 0]).then(Boolean), id);
+    await setFault(page, { delay: { states: 1500 } }); // a slow phone writing the 5 MB resume point
+
+    const m = await region(page, 'menu');
+    const t0 = Date.now();
+    await page.mouse.click(m.x, m.y);
+    await page.waitForSelector('#sheet[open]');
+    const ms = Date.now() - t0;
+    assert.ok(ms < 1000, `menu shown after ${ms} ms; it used to wait for the write`);
+    assert.equal(await resumePoint(), false, 'the resume point is still being written');
+
+    // Resume straight away: emulation must not restart until the pause is written, or the
+    // resume point could capture a later moment than the save written with it.
+    await page.click('#sheet .row:has-text("Resume")');
+    const before = await shownTop(page);
+    await page.waitForTimeout(500);
+    assert.equal(await shownTop(page), before, 'still stopped while the pause is written');
+    await until(page, resumePoint, 'resume point written', 4000);
+    await until(page, async () => (await shownTop(page)) !== before, 'running again');
+    assert.deepEqual(errors, []);
   } finally {
     await b.close();
     server2.closeAllConnections();
