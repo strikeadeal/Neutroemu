@@ -23,6 +23,9 @@ const frameBufs = [new ArrayBuffer(FRAME_BYTES), new ArrayBuffer(FRAME_BYTES)];
 let running = false, fast = 1, timer = 0, next = 0;
 let keys = 0, touch = -1;
 let firstDirty = 0, lastDirty = 0, saving = Promise.resolve();
+// Generation of the save in memory: one more for every write attempt. Stored with the save and
+// with the resume point, so a resume point can tell whether its save ever reached the saves store.
+let saveGen = 0;
 let tzOffsetMs = 0, tzCheckedAt = 0;
 let stats = { frames: 0, busyMs: 0, since: 0 };
 
@@ -69,7 +72,16 @@ async function load({ id, saveType, resume, bios, code }) {
   const size = meta?.size;
   if (!size || !(await db.get('roms', [id, 0]))) throw new Error('The game file is missing. Add it again from the library.');
   await db.backupSave(id, 'start');
-  const save = await db.get('saves', id);
+  let save = await db.get('saves', id);
+  // Each pause writes the save, then the resume point. If that save write failed, the resume
+  // point carries a newer save than the stored one (a higher generation) and is the only copy of
+  // that progress: store its save, so it isn't discarded as stale below.
+  const st = resume ? await db.get('states', [id, 0]) : null;
+  if (st?.gen > (save?.gen ?? 0)) {
+    save = { ...save, data: embeddedSave(st.data).slice(), updatedAt: st.createdAt, gen: st.gen };
+    await db.put('saves', save, id);
+  }
+  saveGen = save?.gen ?? 0;
 
   x = instantiate();
   const ptr = x.nx_rom_alloc(size);
@@ -96,10 +108,9 @@ async function load({ id, saveType, resume, bios, code }) {
   // that (and the app was then killed before the next pause), resuming would bring the older
   // save back, so only resume when the two match byte for byte; otherwise cold-boot.
   let resumed = false;
-  if (resume) {
-    const st = await db.get('states', [id, 0]);
-    if (st && stateSaveMatches(st.data, save?.data)) resumed = loadStateBytes(st.data);
-    if (st && !resumed) {
+  if (st) {
+    if (stateSaveMatches(st.data, save?.data)) resumed = loadStateBytes(st.data);
+    if (!resumed) {
       await db.del('states', [id, 0]);
       return load({ id, saveType, resume: false, bios, code });
     }
@@ -192,18 +203,16 @@ function flushSave() {
   const len = x.nx_save_len();
   if (!len) return saving;
   const data = new Uint8Array(mem(), x.nx_save_ptr(), len).slice();
-  const id = game.id, saveType = x.nx_save_type();
-  saving = saving.then(() => db.put('saves', { data, updatedAt: Date.now(), saveType }, id))
+  const id = game.id, saveType = x.nx_save_type(), gen = ++saveGen;
+  saving = saving.then(() => db.put('saves', { data, updatedAt: Date.now(), saveType, gen }, id))
     .then(() => post({ type: 'saved', id, at: Date.now() }))
     .catch((e) => post({ type: 'error', message: `Couldn’t write the save: ${e.message}` }));
   return saving;
 }
 
 // Savestate layout (core/src/lib.rs): [u32 LE save length][save bytes][Dust state].
-function stateSaveMatches(state, save = new Uint8Array(0)) {
-  const len = new DataView(state.buffer, state.byteOffset, 4).getUint32(0, true);
-  return len === save.length && db.sameBytes(state.subarray(4, 4 + len), save);
-}
+const embeddedSave = (state) => state.subarray(4, 4 + new DataView(state.buffer, state.byteOffset, 4).getUint32(0, true));
+const stateSaveMatches = (state, save = new Uint8Array(0)) => db.sameBytes(embeddedSave(state), save);
 
 function stateBytes() {
   const len = x.nx_state_save();
@@ -231,7 +240,8 @@ async function thumbnail() {
 async function saveState(slot) {
   const data = stateBytes();
   const thumb = slot ? await thumbnail() : null;
-  await db.put('states', { data, thumb, createdAt: Date.now(), coreVersion: game.coreVersion }, [game.id, slot]);
+  // No frames run between a pause's save write and this, so the state holds generation saveGen.
+  await db.put('states', { data, thumb, createdAt: Date.now(), coreVersion: game.coreVersion, gen: saveGen }, [game.id, slot]);
   await db.put('kv', x.nx_clock_offset(), `clock:${game.id}`);
 }
 

@@ -31,12 +31,12 @@ function watchErrors(page) {
   return errors;
 }
 
-async function open(ctx) {
+async function open(ctx, url = URL_) {
   const page = await ctx.newPage();
   const errors = watchErrors(page);
   page.loads = 0;
   page.on('load', () => page.loads++);
-  await page.goto(URL_);
+  await page.goto(url);
   await page.waitForFunction(() => window.neutro);
   return { page, errors };
 }
@@ -142,6 +142,44 @@ async function chooseSaveType(page) {
   await page.click('.game .play');
   await untilPlaying(page);
 }
+
+// What iOS does when the app is switched away from or the phone is locked.
+const setHidden = (page, hidden) => page.evaluate((h) => {
+  Object.defineProperty(document, 'hidden', { value: h, configurable: true });
+  Object.defineProperty(document, 'visibilityState', { value: h ? 'hidden' : 'visible', configurable: true });
+  document.dispatchEvent(new Event('visibilitychange'));
+}, hidden);
+
+// Settings > Back up all saves > Save to Files, from the library. Returns the file's path.
+async function backUpAll(page) {
+  await page.click('#settings-btn');
+  await page.click('#sheet .row:has-text("Back up all saves")');
+  const [dl] = await Promise.all([page.waitForEvent('download'), page.click('#sheet .row:has-text("Save to Files")')]);
+  const file = path.join(os.tmpdir(), dl.suggestedFilename());
+  await dl.saveAs(file);
+  return file;
+}
+
+// Restore from a backup file, from the open Settings sheet.
+async function restoreFrom(page, file) {
+  const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.click('#sheet .row:has-text("Restore from a backup file")')]);
+  await chooser.setFiles(file);
+}
+
+// A copy of the site whose db.js fails writes to the stores named over a BroadcastChannel, in the
+// page and the worker alike, so the shipped code needs no test hook.
+function siteWithFailingWrites() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'neutro-fault-'));
+  fs.cpSync(path.join(ROOT, 'site'), dir, { recursive: true });
+  const file = path.join(dir, 'db.js'), src = fs.readFileSync(file, 'utf8');
+  const put = 'export const put = (store, value, key) => tx(';
+  assert.ok(src.includes(put), 'db.js still has the put this test wraps');
+  fs.writeFileSync(file, src.replace(put, `const failing = new Set();
+new BroadcastChannel('test-fault').onmessage = (e) => { failing.clear(); for (const s of e.data) failing.add(s); };
+export const put = (store, value, key) => failing.has(store) ? Promise.reject(new Error('injected write failure')) : tx(`));
+  return dir;
+}
+const failWrites = (page, stores) => page.evaluate((s) => new BroadcastChannel('test-fault').postMessage(s), stores);
 
 async function pressA(page, times = 1) {
   for (let i = 0; i < times; i++) {
@@ -343,12 +381,7 @@ test('backgrounding pauses, writes the save and a resume point, and resumes clea
   await chooseSaveType(page);
   const { id } = await state(page);
   await pressA(page, 2);
-  const setHidden = (hidden) => page.evaluate((h) => {
-    Object.defineProperty(document, 'hidden', { value: h, configurable: true });
-    Object.defineProperty(document, 'visibilityState', { value: h ? 'hidden' : 'visible', configurable: true });
-    document.dispatchEvent(new Event('visibilitychange'));
-  }, hidden);
-  await setHidden(true);
+  await setHidden(page, true);
   await until(page, async () => !(await state(page)).playing, 'paused');
   await until(page, () => page.evaluate((id) => window.neutro.db.get('states', [id, 0]).then(Boolean), id), 'resume point written');
   assert.equal(await savedCounter(page, id), 2);
@@ -356,7 +389,7 @@ test('backgrounding pauses, writes the save and a resume point, and resumes clea
   await page.waitForTimeout(400);
   assert.deepEqual(await topScreen(page), before, 'emulation stopped while hidden');
 
-  await setHidden(false);
+  await setHidden(page, false);
   assert.ok(await page.isVisible('#paused'), 'shows Tap to continue');
   await page.click('#paused');
   await page.waitForFunction(() => window.neutro.state().playing);
@@ -404,13 +437,22 @@ test('saves export to a file and restore from it', T, () => withBrowser(async (b
   await until(page, async () => (await savedCounter(page, id)) === 3, 'save written');
   await menu(page, 'Exit to library');
   await page.waitForSelector('#library:not([hidden])');
+  const line = () => page.textContent('#backup-line');
+  await until(page, async () => /live only on this phone/.test(await line()), 'the backup reminder');
 
-  // Back up all saves (Settings), as a file.
+  // Opening the backup sheet and closing it without saving the file isn't a backup.
   await page.click('#settings-btn');
   await page.click('#sheet .row:has-text("Back up all saves")');
-  const [dl] = await Promise.all([page.waitForEvent('download'), page.click('#sheet .row:has-text("Save to Files")')]);
-  const file = path.join(os.tmpdir(), dl.suggestedFilename());
-  await dl.saveAs(file);
+  await page.waitForSelector('#sheet .row:has-text("Save to Files")');
+  await page.evaluate(() => Promise.all(document.getElementById('sheet').getAnimations().map((a) => a.finished)));
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !document.getElementById('sheet').open);
+  await page.waitForTimeout(300);
+  assert.match(await line(), /live only on this phone/, 'still reminds after a backup that was never saved');
+
+  // Back up all saves (Settings), as a file.
+  const file = await backUpAll(page);
+  await until(page, async () => /Last backup/.test(await line()), 'the backup recorded once saved');
   const backup = JSON.parse(fs.readFileSync(file, 'utf8'));
   assert.equal(backup.format, 'neutroemu-backup');
   assert.equal(backup.saves.length, 1);
@@ -418,8 +460,7 @@ test('saves export to a file and restore from it', T, () => withBrowser(async (b
   // Lose the save, then restore it from the file.
   await page.evaluate((id) => window.neutro.db.del('saves', id), id);
   await page.click('#settings-btn');
-  const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.click('#sheet .row:has-text("Restore from a backup file")')]);
-  await chooser.setFiles(file);
+  await restoreFrom(page, file);
   await until(page, async () => (await savedCounter(page, id)) === 3, 'restored');
 
   // Single-game export is a raw .sav other emulators read.
@@ -440,6 +481,85 @@ test('saves export to a file and restore from it', T, () => withBrowser(async (b
   await until(page, async () => (await savedCounter(page, id)) === 3, 'imported');
   assert.deepEqual(errors, []);
 }));
+
+test('restoring a backup from the game’s menu leaves the game first, so the restore sticks', T, () => withBrowser(async (b) => {
+  const { page, errors } = await open(await b.newContext({ ...PHONE, acceptDownloads: true }));
+  await addCart(page);
+  await chooseSaveType(page);
+  const { id } = await state(page);
+  await pressA(page, 3);
+  await until(page, async () => (await savedCounter(page, id)) === 3, 'counter 3 saved');
+  await menu(page, 'Exit to library');
+  const file = await backUpAll(page);
+  await page.click('.game .play');
+  await untilPlaying(page);
+  await pressA(page, 2);
+  await until(page, async () => (await savedCounter(page, id)) === 5, 'counter 5 saved');
+
+  // Restore the older save while the game runs: it used to write its own save back at the next pause.
+  await menu(page, 'Settings');
+  await restoreFrom(page, file);
+  await page.waitForSelector('#library:not([hidden])', { timeout: 5000 });
+  await until(page, async () => (await savedCounter(page, id)) === 3, 'restored');
+  const earlier = await page.evaluate((id) => window.neutro.db.all('backups', window.neutro.db.forGame(id))
+    .then((bs) => bs.map((b) => new DataView(b.data.buffer, b.data.byteOffset).getUint32(4, true))), id);
+  assert.ok(earlier.includes(5), 'the replaced save is kept under Earlier saves');
+  await page.click('.game .play');
+  await untilPlaying(page);
+  assert.deepEqual(await counterBits(page), [true, true, false, false], 'the game uses the restored save');
+  await menu(page, 'Exit to library');
+  assert.equal(await savedCounter(page, id), 3, 'still the restored save after leaving the game');
+
+  // New install: adding the game starts it, and the player restores from the game's menu.
+  const fresh = await open(await b.newContext({ ...PHONE }));
+  await addCart(fresh.page);
+  await chooseSaveType(fresh.page);
+  await menu(fresh.page, 'Settings');
+  await restoreFrom(fresh.page, file);
+  await fresh.page.waitForSelector('#library:not([hidden])', { timeout: 5000 });
+  await fresh.page.click('.game .play');
+  await untilPlaying(fresh.page);
+  assert.deepEqual(await counterBits(fresh.page), [true, true, false, false], 'new install plays the restored save');
+  assert.equal(await savedCounter(fresh.page, id), 3);
+  assert.deepEqual([...errors, ...fresh.errors], []);
+}));
+
+test('a save write that fails just before a pause is recovered from the resume point', T, async () => {
+  const server2 = await serve(8127, siteWithFailingWrites());
+  const b = await webkit.launch();
+  try {
+    const ctx = await b.newContext({ ...PHONE });
+    const { page, errors } = await open(ctx, 'http://localhost:8127/Neutroemu/');
+    await addCart(page);
+    await chooseSaveType(page);
+    const { id } = await state(page);
+    await pressA(page);
+    await until(page, async () => (await savedCounter(page, id)) === 1, 'counter 1 saved');
+
+    // The next save writes fail (a full phone, a lost storage connection): the game reaches
+    // counter 2, the player is told, then switches away. Only the resume point gets written.
+    await failWrites(page, ['saves']);
+    await pressA(page);
+    await until(page, async () => (await page.textContent('#toast')).includes('Couldn’t write the save'), 'the failure reported');
+    await setHidden(page, true);
+    await until(page, () => page.evaluate((id) => window.neutro.db.get('states', [id, 0]).then(Boolean), id), 'resume point written');
+    assert.equal(await savedCounter(page, id), 1, 'the stored save is still the older one');
+    await failWrites(page, []);
+    await page.close(); // iOS kills the suspended app
+
+    // Next launch: the resume point holds the only copy of counter 2. It must not be dropped as stale.
+    const again = await open(ctx, 'http://localhost:8127/Neutroemu/');
+    await again.page.click('.game .play');
+    await untilPlaying(again.page);
+    assert.deepEqual(await counterBits(again.page), [false, true, false, false], 'resumed with counter 2');
+    assert.equal(await savedCounter(again.page, id), 2, 'counter 2 is now the stored save');
+    assert.deepEqual([...errors, ...again.errors], []);
+  } finally {
+    await b.close();
+    server2.closeAllConnections();
+    server2.close();
+  }
+});
 
 test('works offline after the first launch, including starting a stored game', T, () => withBrowser(async (b) => {
   const ctx = await b.newContext({ ...PHONE });
