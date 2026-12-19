@@ -117,12 +117,16 @@ async function load({ id, saveType, resume, bios, code }) {
   // The resume point embeds the save from when it was made. If the game saved again after
   // that (and the app was then killed before the next pause), resuming would bring the older
   // save back, so only resume when the two match byte for byte; otherwise cold-boot.
+  // An IR cartridge's (game code "I…") resume point from before its save commands reached the
+  // chip (no `ir` mark, see saveState) holds a game that already failed its save check: Black 2
+  // stops on "The save data could not be accessed". Cold-boot those too. The save is unaffected.
+  const irBefore = !!st && (code & 0xff) === 0x49 && !st.ir;
   let resumed = false;
   if (st) {
-    if (stateSaveMatches(st.data, save?.data)) resumed = loadStateBytes(st.data);
+    if (!irBefore && stateSaveMatches(st.data, save?.data)) resumed = loadStateBytes(st.data);
     if (!resumed) {
       await db.del('states', [id, 0]);
-      return load({ id, saveType, resume: false, bios, code });
+      return { ...(await load({ id, saveType, resume: false, bios, code })), irBefore };
     }
   }
   setupScreens();
@@ -258,7 +262,8 @@ async function saveState(slot) {
   const data = stateBytes();
   const thumb = slot ? await thumbnail() : null;
   // No frames run between a pause's save write and this, so the state holds generation saveGen.
-  await db.put('states', { data, thumb, createdAt: Date.now(), coreVersion: game.coreVersion, gen: saveGen }, [game.id, slot]);
+  // `ir`: made by a core that routes IR cartridges' save commands (see load).
+  await db.put('states', { data, thumb, createdAt: Date.now(), coreVersion: game.coreVersion, gen: saveGen, ir: true }, [game.id, slot]);
   await db.put('kv', x.nx_clock_offset(), `clock:${game.id}`);
 }
 

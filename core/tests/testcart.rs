@@ -9,13 +9,17 @@ const START: u32 = 1 << 3;
 const X: u32 = 1 << 16;
 const Y: u32 = 1 << 17;
 
-fn rom() -> Vec<u8> {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../testcart/build/testcart.nds");
-    std::fs::read(path).unwrap_or_else(|_| panic!("{path} missing: run testcart/build.sh first (needs gcc-arm-none-eabi)"))
+fn rom(name: &str) -> Vec<u8> {
+    let path = format!("{}/../testcart/build/{name}", env!("CARGO_MANIFEST_DIR"));
+    std::fs::read(&path).unwrap_or_else(|_| panic!("{path} missing: run testcart/build.sh first (needs gcc-arm-none-eabi)"))
 }
 
 fn boot(save: Option<Vec<u8>>, save_type: Option<SaveType>) -> Core {
-    let data = rom();
+    boot_cart("testcart.nds", save, save_type)
+}
+
+fn boot_cart(name: &str, save: Option<Vec<u8>>, save_type: Option<SaveType>) -> Core {
+    let data = rom(name);
     let mut rom = rom_buffer(data.len());
     rom[..data.len()].copy_from_slice(&data);
     let mut core = Core::new(Files { rom, save, save_type, bios7: None, bios9: None, firmware: None }).unwrap();
@@ -33,6 +37,10 @@ fn run(core: &mut Core, frames: u32) {
 /// Bottom-screen pixel as 0xBBGGRR (the framebuffer is RGBA8, little-endian).
 fn bottom(core: &Core, x: usize, y: usize) -> u32 {
     core.framebuffer()[256 * 192 + y * 256 + x] & 0xFF_FFFF
+}
+
+fn green(p: u32) -> bool {
+    p & 0xFF < 0x10 && (p >> 8) & 0xFF > 0xF0 && p >> 16 < 0x10
 }
 
 fn yellow(p: u32) -> bool {
@@ -160,3 +168,22 @@ fn audio_is_produced_at_32khz() {
     assert!((32_000..33_500).contains(&(n as i32 * 59826 / 60_000)), "{n} samples in 60 frames");
 }
 
+
+#[test]
+fn ir_cart_reads_and_writes_its_flash_save_through_the_ir_chip() {
+    // An imported 512 KB save (as from melonDS) with the counter at 41, at the IR cart's 0x100.
+    let mut save = vec![0xFF; 0x8_0000];
+    save[0x100..0x108].copy_from_slice(b"NXTC\x29\0\0\0");
+    let mut core = boot_cart("testcart-ir.nds", Some(save.clone()), None);
+    assert!(green(bottom(&core, 76, 64)), "IR chip check passed at boot");
+    assert!(lit(&core, 16, 64), "found the imported save");
+    assert_eq!((0..6).map(|b| counter_bit(&core, b)).collect::<Vec<_>>(), [true, false, false, true, false, true], "41");
+
+    press(&mut core, A);
+    assert!(core.take_save_dirty());
+    save[0x104] = 42;
+    assert!(core.save() == &save[..], "only the counter changed: 42 at 0x104");
+
+    let core = boot_cart("testcart-ir.nds", Some(core.save().to_vec()), None);
+    assert!(!counter_bit(&core, 0) && counter_bit(&core, 1) && counter_bit(&core, 3), "42 after a restart");
+}

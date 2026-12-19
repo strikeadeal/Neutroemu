@@ -9,12 +9,16 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import { webkit, devices } from 'playwright';
 import { serve } from './serve.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const CART = path.join(ROOT, 'testcart/build/testcart.nds');
 const STRESS = path.join(ROOT, 'testcart/build/testcart-stress.nds'); // both CPUs busy all frame: a demanding game
+// Game code INXT: an infrared cartridge like Pokémon HG/SS, B/W and B2/W2. Its 512 KB FLASH save
+// is reached through the IR chip, and its counter is at 0x100.
+const IR_CART = path.join(ROOT, 'testcart/build/testcart-ir.nds');
 const URL_ = 'http://localhost:8126/Neutroemu/';
 const PHONE = devices['iPhone 13'];
 const T = { timeout: 60_000 }; // per test, so one hang can't stall the run
@@ -118,12 +122,12 @@ async function region(page, name) {
   return page.evaluate((n) => { const r = window.neutro.state().regions.find((r) => r.name === n); return { x: r.x + r.w / 2, y: r.y + r.h / 2, r: Math.min(r.w, r.h) / 2, w: r.w, h: r.h, left: r.x, top: r.y }; }, name);
 }
 
-async function savedCounter(page, id) {
-  return page.evaluate(async (id) => {
+async function savedCounter(page, id, at = 0) {
+  return page.evaluate(async ([id, at]) => {
     const s = await window.neutro.db.get('saves', id);
-    if (!s || String.fromCharCode(...s.data.slice(0, 4)) !== 'NXTC') return null;
-    return new DataView(s.data.buffer, s.data.byteOffset).getUint32(4, true);
-  }, id);
+    if (!s || String.fromCharCode(...s.data.slice(at, at + 4)) !== 'NXTC') return null;
+    return new DataView(s.data.buffer, s.data.byteOffset).getUint32(at + 4, true);
+  }, [id, at]);
 }
 
 async function menu(page, label) {
@@ -205,6 +209,38 @@ async function pressA(page, times = 1) {
     await page.keyboard.up('KeyX');
     await page.waitForTimeout(120);
   }
+}
+
+// A 512 KB raw save, as melonDS writes Black 2's, holding the IR cart's counter at 0x100.
+function irSave(counter) {
+  const b = Buffer.alloc(0x8_0000, 0xff);
+  b.write('NXTC', 0x100, 'latin1');
+  b.writeUInt32LE(counter, 0x104);
+  return b;
+}
+const irBox = (page) => pixel(page, 'bottom', 76, 64); // the IR cart's boot check
+const isGreen = ([r, g, b]) => g > 200 && r < 60 && b < 60;
+const sha256 = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex');
+const storedSaveHash = (page, id) => page.evaluate(async (id) => {
+  const s = await window.neutro.db.get('saves', id);
+  return [...new Uint8Array(await crypto.subtle.digest('SHA-256', s.data))].map((x) => x.toString(16).padStart(2, '0')).join('');
+}, id);
+
+// Adds the IR cart, then imports a 512 KB save for it from the library (game options).
+async function addIrCartWithSave(page, counter) {
+  await page.setInputFiles('#add-file', IR_CART);
+  await untilPlaying(page);
+  const { id } = await state(page);
+  await menu(page, 'Exit to library');
+  await page.waitForSelector('#library:not([hidden]) .game');
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'neutro-ir-')), 'Pokemon - Black Version 2.sav');
+  fs.writeFileSync(file, irSave(counter));
+  await page.click('.game .more');
+  const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.click('#sheet .row:has-text("Import save file")')]);
+  await chooser.setFiles(file);
+  await until(page, async () => (await savedCounter(page, id, 0x100)) === counter, 'the save imported');
+  await page.waitForFunction(() => !document.getElementById('sheet').open);
+  return id;
 }
 
 // ------------------------------------------------------------------ tests
@@ -577,6 +613,102 @@ test('a save write that fails just before a pause is recovered from the resume p
     server2.close();
   }
 });
+
+test('an IR cartridge (Pokémon HG/SS, B/W, B2/W2) reads an imported 512 KB save, saves, and keeps it across a restart', T, () => withBrowser(async (b) => {
+  const ctx = await b.newContext({ ...PHONE, acceptDownloads: true });
+  const { page, errors } = await open(ctx);
+  const id = await addIrCartWithSave(page, 41);
+  await page.click('.game .play');
+  await untilPlaying(page);
+  assert.ok(isGreen(await irBox(page)), 'IR chip answered at boot');
+  assert.ok(await loadedBox(page), 'found the imported save');
+  assert.deepEqual(await counterBits(page), [true, false, false, true], 'counter 41 from the imported save');
+  await pressA(page);
+  await until(page, async () => (await savedCounter(page, id, 0x100)) === 42, 'saved through the IR chip');
+
+  // Exit, close the app, reopen it and start from the in-game save alone (no resume point).
+  await menu(page, 'Exit to library');
+  await page.waitForSelector('#library:not([hidden]) .game');
+  await page.close();
+  const again = await open(ctx);
+  await again.page.click('.game .more');
+  await again.page.click('#sheet .row:has-text("Restart from the beginning")');
+  await untilPlaying(again.page);
+  assert.ok(await loadedBox(again.page));
+  assert.deepEqual(await counterBits(again.page), [false, true, false, true], 'counter 42 after the restart');
+
+  // The stored save is the imported file with only the counter changed, and exports as raw bytes.
+  await menu(again.page, 'Exit to library');
+  await again.page.waitForSelector('#library:not([hidden]) .game');
+  await again.page.click('.game .more');
+  await again.page.click('#sheet .row:has-text("Export save file")');
+  const [dl] = await Promise.all([again.page.waitForEvent('download'), again.page.click('#sheet .row:has-text("Save to Files")')]);
+  const sav = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'neutro-ir-')), 'out.sav');
+  await dl.saveAs(sav);
+  assert.ok(fs.readFileSync(sav).equals(irSave(42)), 'exported .sav: 512 KB, the imported bytes plus the new counter');
+  assert.deepEqual([...errors, ...again.errors], []);
+}));
+
+test('an IR game’s resume point from before the IR fix is set aside: it starts from its imported save', T, () => withBrowser(async (b) => {
+  const { page, errors } = await open(await b.newContext({ ...PHONE }));
+  const id = await addIrCartWithSave(page, 41);
+  const imported = sha256(irSave(41));
+
+  // Recreate what the core left behind before the fix, when it treated every cartridge as
+  // non-IR, as it still does for game codes not starting with "I": start this cart once with its
+  // stored game code changed, then leave. The cart fails its IR check and doesn't see its save,
+  // as Black 2 did, and the resume point records that. Then put the code back and drop the `ir`
+  // mark, which resume points from before the fix don't have.
+  const setCode = (code) => page.evaluate(async ([id, code]) => {
+    const rom = await window.neutro.db.get('roms', [id, 0]);
+    rom.set([...code].map((c) => c.charCodeAt(0)), 0xc);
+    await window.neutro.db.put('roms', rom, [id, 0]);
+  }, [id, code]);
+  await setCode('XNXT');
+  await page.click('.game .play');
+  await untilPlaying(page);
+  assert.ok(!isGreen(await irBox(page)) && !(await loadedBox(page)), 'stuck, as before the fix');
+  assert.deepEqual(await counterBits(page), [false, false, false, false]);
+  await menu(page, 'Exit to library');
+  await page.waitForSelector('#library:not([hidden]) .game');
+  await setCode('INXT');
+  await page.evaluate(async (id) => {
+    const st = await window.neutro.db.get('states', [id, 0]);
+    delete st.ir;
+    await window.neutro.db.put('states', st, [id, 0]);
+  }, id);
+  assert.equal(await storedSaveHash(page, id), imported, 'the stuck game never touched the save');
+
+  await page.click('.game .play');
+  await untilPlaying(page);
+  assert.match(await page.textContent('#toast'), /resume point was made before this update/);
+  assert.ok(isGreen(await irBox(page)), 'IR chip answered at boot');
+  assert.ok(await loadedBox(page), 'imported save in use');
+  assert.deepEqual(await counterBits(page), [true, false, false, true], 'counter 41');
+  await pressA(page);
+  await until(page, async () => (await savedCounter(page, id, 0x100)) === 42, 'saves again');
+  assert.deepEqual(errors, []);
+}));
+
+test('a resume point from before the IR fix still resumes a game that isn’t IR', T, () => withBrowser(async (b) => {
+  const { page, errors } = await open(await b.newContext({ ...PHONE }));
+  await addCart(page);
+  await chooseSaveType(page);
+  const { id } = await state(page);
+  await pressA(page, 2);
+  await menu(page, 'Exit to library');
+  await page.waitForSelector('#library:not([hidden]) .game');
+  await page.evaluate(async (id) => {
+    const st = await window.neutro.db.get('states', [id, 0]);
+    delete st.ir;
+    await window.neutro.db.put('states', st, [id, 0]);
+  }, id);
+  await page.click('.game .play');
+  await untilPlaying(page);
+  assert.equal(await page.textContent('#toast'), 'Resumed where you left off');
+  assert.deepEqual(await counterBits(page), [false, true, false, false]);
+  assert.deepEqual(errors, []);
+}));
 
 test('a tap shorter than a frame still reaches the game', T, () => withBrowser(async (b) => {
   const { page, errors } = await open(await b.newContext({ ...PHONE }));

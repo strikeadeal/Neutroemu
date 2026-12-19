@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Packs ARM9/ARM7 binaries into a minimal .nds image (no logo, no filesystem, not encrypted).
-Usage: pack.py arm9.bin arm7.bin out.nds"""
+Usage: pack.py arm9.bin arm7.bin out.nds [game code, default NXTC]"""
 import struct, sys
 
 def crc16(data):
@@ -21,7 +21,7 @@ total = 0x200 + len(body)
 size = 1 << max(17, (total - 1).bit_length())
 h = bytearray(0x200)
 h[0:12] = b'NEUTROTEST'.ljust(12, b'\0')
-h[12:16] = b'NXTC'
+h[12:16] = (sys.argv[4] if len(sys.argv) > 4 else 'NXTC').encode()
 h[16:18] = b'00'
 h[0x14] = max(0, (size >> 17).bit_length() - 1)  # capacity: 128 KiB << n
 struct.pack_into('<4I', h, 0x20, arm9_off, ARM9_ADDR, ARM9_ADDR, len(arm9))
