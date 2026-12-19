@@ -67,6 +67,13 @@ optionally add your own `bios7.bin`, `bios9.bin` and `firmware.bin` in Settings.
     have changed since your last backup.
   - One game: its options (⋯) → **Export save file** gives a standard `.sav` that other DS
     emulators read. **Import save file** takes `.sav` or `.dsv` (DeSmuME).
+  - A melonDS `.sav` imports as it is, no conversion. melonDS savestates (`.ml1`, `.ml2` …)
+    don't: they're a snapshot of melonDS itself, not a save. Save in the game in melonDS, then
+    import its `.sav`.
+- **Pokémon HeartGold/SoulSilver, Black/White and Black 2/White 2** save normally. Their
+  cartridges have an infrared chip in front of the save; until the version of December 2026 the
+  app didn't handle it, and Black 2 stopped on "The save data could not be accessed". A resume
+  point made before that fix is skipped (the app says so), and the game loads your in-game save.
 
 Games not in Dust's save database (homebrew, some rare games) start with saving off and say so.
 Pick the save type in the game's options. The few games with NAND saves can't save in-game (the

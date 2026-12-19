@@ -246,6 +246,75 @@ IndexedDB (`kv`) and only passed into the emulator.
 7. **Lost connections:** WebKit can drop the IndexedDB connection (storage process restart;
    on iOS, typically after time in the background). Every operation reconnects and retries
    once, so a save written after that still lands. Found by the offline test.
+8. **Infrared (IR) cartridges** (game code "I…": Pokémon HG/SS `IPK*`/`IPG*`, B/W
+   `IRB*`/`IRA*`, B2/W2 `IRE*`/`IRD*`, plus Walk with Me `IMW*` and Active Health `IA8P`). An
+   IR chip sits between the DS and the FLASH save: every FLASH command goes out behind `00h`,
+   and `08h` asks the IR chip for its ID (`AAh`). Reported: Black 2 (`IREO`), with a 512 KB
+   melonDS `.sav` imported, stopped at boot on "The save data could not be accessed. Please
+   turn the power off and reinsert the Game Card."
+
+   *Diagnosis.* No commercial ROM was available, so the game itself wasn't traced. The chip was
+   traced through the core with Black 2's game code and a 512 KB save holding `MELONSAV` at
+   `0x100` (bytes sent → bytes back):
+
+   | Command, as an IR game sends it | Before the fix | After |
+   | --- | --- | --- |
+   | IR ID `08 00` | `FF FF` | `00 AA` |
+   | Status `00 05 00` | `FF FF FF` (busy, write-enabled, forever) | `00 FF 00` (idle) |
+   | Read `0x100`: `00 03 00 01 00` + 8 | all `FF` | `…` `MELONSAV` |
+   | Write enable, then status | `FF` | status `02` |
+   | Page write `0x100` (`00 0A …`), then read | all `FF`; save buffer unchanged, never dirty | the new bytes, in the save buffer, flagged dirty |
+
+   - **Cause, observed in code:** `make_spi` built every FLASH chip with Dust's IR handling off
+     (`false`). Upstream Dust's frontends pass `game_code as u8 == b'I'`; melonDS picks its IR
+     cartridge type from the same letter. With IR off, the `00h` prefix reaches the FLASH chip
+     as an unknown command, so everything after it answers `FFh` (high-Z).
+   - **Why an error rather than "New game" (inferred):** a factory-fresh chip also reads `FFh`
+     everywhere, and a new cartridge offers a new game. What a real cartridge never does is
+     report busy forever or answer the wrong IR ID. The game's boot check must fail on one of
+     those (which one can't be told without the ROM). REVIEW.md had predicted an empty chip.
+   - **Save type and format, observed:** the 524,288-byte file passes `normaliseSave` as is and
+     resolves to FLASH 512 KB from its length (`SaveType::from_len`). `IREO`, like all 46
+     "I" codes in the game database, is FLASH. `make_spi` copies the bytes unchanged. melonDS
+     writes raw saves, so no conversion is needed. A manual Save type choice can't cause this:
+     the IR rule doesn't depend on it.
+   - **The imported save was never at risk, observed:** every FLASH command that changes the
+     chip needs the write-enable latch, which only `06h` as the first byte of a transfer sets.
+     An IR game always sends `00h` first. The trace shows the buffer untouched; each pause
+     rewrote the stored save with those same bytes. Earlier saves kept its "before import" and
+     "start" copies as usual.
+   - **The resume point, observed in code:** importing deletes the resume point, so the first
+     start cold-booted into the error. The next pause then stored a resume point of the error
+     screen whose save matches the stored one, so every later start resumed onto the error.
+     A fixed core would load it too (`has_ir` isn't in the savestate) and stay on the error.
+
+   *Fix.* `Core::new` passes `game_code as u8 == b'I'` to `make_spi`, which hands it to Dust's
+   FLASH device. Only FLASH chips take it (every "I" game is FLASH), and other games get
+   exactly what they got before. The game code alone decides, with no per-game option: it's the
+   rule Dust and melonDS use, and no "I" game without an IR chip is known. No savestate format
+   change: `has_ir` is `#[savestate(skip)]`, and the IR state Dust does save was already there.
+
+   *Older resume points.* Every savestate record now carries `ir: true`. When an IR game's
+   resume point lacks it, it was made before the fix and holds a game that has already failed
+   its save check, so the worker discards it and cold-boots from the in-game save, and the app
+   says why ("Started from your in-game save: the resume point was made before this update
+   fixed saving in this game."). The in-game save is untouched (the usual generation check runs
+   first). Other games' resume points load as before, mark or not. Savestate slots 1–3 aren't
+   touched: they're loaded only by choice.
+
+   *Rejected:* refusing every resume point made before the fix (the coreVersion check), which
+   would cost every other game its resume point for nothing. Detecting the error screen in the
+   state, which can't be done reliably. Leaving it to "Restart from the beginning", which the
+   player would have to know about. Moving the old resume point to a savestate slot, which
+   could overwrite one of the player's. A per-game IR option, a save converter and melonDS
+   savestate (`.ml1` …) import: not needed to save.
+
+   *Risk left:* a player who reached play in an IR game before the fix (if any game booted
+   past its check) loses the unsaved play in that resume point. The game couldn't have saved
+   it in-game then either.
+
+   Tests: `core/tests/ir_save.rs` (fails on the old core), the IR testcart (`INXT`) in
+   `core/tests/testcart.rs` and in three e2e tests. See VERIFICATION.md.
 
 Storage facts that shape this (from WebKit's published policy, not measured here): a Home
 Screen web app has its own storage, separate from Safari's, and isn't subject to Safari's

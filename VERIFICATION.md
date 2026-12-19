@@ -28,10 +28,35 @@ In this order; each one covers something the server couldn't.
 
 If something fails, the version number in Settings plus what you saw is enough to start from.
 
+## Black 2 and the other IR Pokémon games (the "save data could not be accessed" fix)
+
+Checked here only with the IR test cartridge (below): no Pokémon ROM was available, so whether
+Black 2 now gets past its boot check is for your phone to confirm.
+
+1. **Update the app.** Open Neutroemu from the Home Screen, go back to the library, wait for
+   the update banner and tap it (or close the app in the app switcher and reopen it). Settings
+   shows the version; it should differ from the one you had.
+2. **Check the save type.** Black 2 → ⋯: Save type should read **Automatic**. If it doesn't,
+   set it to Automatic.
+3. **Start Black 2.** Expect the title screen, not the blue error, and a toast: "Started from
+   your in-game save: the resume point was made before this update fixed saving in this
+   game." (That toast appears once, only if a resume point from before the update was there.)
+4. **Continue** on the title menu should show your melonDS progress: name, badges, play time.
+5. **Save in the game** (Start menu → Save), wait for it to finish, then 2 more seconds.
+6. **Kill the app:** swipe it away in the app switcher. Reopen it and start Black 2. If it
+   resumes where you were, that's the resume point: also try ⋯ → Restart from the beginning
+   → Continue. Either way your progress from step 5 must be there.
+7. **Export:** ⋯ → Export save file → Save to Files. The file should be 512 KB. Open it in
+   melonDS (same file name as the ROM, `.sav`, next to it) and Continue: same progress.
+
+If step 3 still shows the error: ⋯ → Restart from the beginning once. If that still shows it,
+note the version in Settings; the cause would then be something the IR test cartridge doesn't
+exercise.
+
 ## Checked here, automatically
 
-Every push runs these (`.github/workflows/deploy.yml`); they also ran here. 11 Rust tests, 28
-unit tests and 16 end-to-end tests pass.
+Every push runs these (`.github/workflows/deploy.yml`); they also ran here. 14 Rust tests, 28
+unit tests and 19 end-to-end tests pass.
 
 **End-to-end, WebKit 26.6 with iPhone 13 emulation, site served under `/Neutroemu/`**
 (`tests/e2e.test.mjs`). Each test also fails on any console error or uncaught exception.
@@ -49,6 +74,9 @@ unit tests and 16 end-to-end tests pass.
 | Export and import | Whole-library backup file downloads and restores; closing the backup sheet without saving the file keeps the backup reminder; per-game `.sav` is the raw 8 KB EEPROM image and imports back |
 | Restore during a game | Restoring from the game's menu leaves the game first, so the restored save stays after leaving and is what the game loads; the replaced save is kept under Earlier saves; the same on a new install, where adding the game starts it |
 | Failed save write | With save writes failing (injected in a copy of the site), the game saves, the failure is reported, the app is switched away from and closed; on relaunch the progress comes back from the resume point and is stored |
+| IR cartridge saves | The IR test cart (game code `INXT`, like Pokémon HG/SS, B/W, B2/W2) with an imported 512 KB `.sav` (counter 41 at `0x100`): its IR chip check passes, it reads 41, saves 42 through the `00h` prefix; after closing the app and starting from the in-game save alone it reads 42; the exported `.sav` is the imported file with only the counter changed |
+| IR resume point from before the fix | The cart run once the way the old core ran it (IR off) fails its check and doesn't see its save; its resume point, without the new `ir` mark, is set aside on the next start with an explanation; the game reads the imported save (41) and saves again; the stored save was byte-identical to the imported file throughout |
+| Non-IR resume point from before the fix | A resume point without the `ir` mark still resumes a game that isn't IR |
 | Quick taps | A press and release sent back to back, before the next frame, still reach the game: five instant taps count five |
 | Fast-forward | On the stress cart at 6×, the worker answers a message in under 30 ms (median; it was about 50-90 ms) while running faster than real time; turning fast-forward on and off adds no audio underrun |
 | Menu during a slow write | With resume-point writes delayed 1.5 s (injected), the menu still opens at once; Resume keeps emulation stopped until the write lands, then runs |
@@ -57,10 +85,20 @@ unit tests and 16 end-to-end tests pass.
 
 The tests were also checked against planted bugs (a save never written, a stale resume point
 accepted, A mapped to B, an update applied mid-game, a non-DS file accepted): each made the
-intended test fail.
+intended test fail. The IR tests were run against the core from before the fix (both IR e2e
+tests, `ir_save.rs` and the IR testcart test fail) and the worker from before the fix (the
+older-resume-point test fails).
+
+**Screenshot** of the IR test cart after importing its save, at 393×852 pt (iPhone 14 Pro,
+59 pt top and 34 pt bottom safe areas, installed-app mode): counter 41 (boxes 1, 4 and 6 on),
+"save loaded" and "IR check" boxes green. Taken in WebKit; it isn't committed.
 
 **Rust** (`cargo test`): keys on both CPUs, touch, lid, EEPROM saves, savestates with their
 embedded save, rejection of bad savestates, audio at 32,768 Hz, save-type database, clock maths.
+IR cartridges: with Black 2's game code, the IR ID (`AAh`), the status register, and a read and
+write at `0x100` through the `00h` prefix that lands in the save buffer; with a non-IR code,
+plain FLASH commands work and prefixed ones answer `FFh`, as before; the IR test cart reads and
+writes its 512 KB save across a restart.
 
 **Unit** (`tests/unit.test.mjs`): d-pad and face-button geometry, multi-touch and sliding, the
 stylus, controller mapping and remapping, layouts for five iPhone sizes in both orientations
@@ -94,7 +132,10 @@ tests. See DECISIONS.md sections 1 and 3.
   single-core benchmark ratios against the server. JavaScriptCore on iOS uses the same wasm
   compilers as the WebKit tested here, but thermal limits and Low Power Mode aren't modelled.
 - **Commercial games.** None were available or used, so how well Dust runs your game is
-  unmeasured. Dust's own list of missing features is in DECISIONS.md section 1.
+  unmeasured. Dust's own list of missing features is in DECISIONS.md section 1. That includes
+  whether Black 2 passes its boot save check with the IR fix (steps above).
+- **melonDS reading an exported save.** The export is checked to be the raw 512 KB bytes;
+  melonDS opening it is step 7 above.
 - **Audio quality.** Underruns were counted here, but the server has no sound card; crackle can
   only be judged by ear on the phone. The audio-session behaviour (silent switch) is iOS-only.
 - **Standalone mode.** Playwright can't run a Home Screen web app. The viewport fix, safe-area

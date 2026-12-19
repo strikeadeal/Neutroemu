@@ -57,7 +57,7 @@ The five issues that matter most for a full Platinum run on an iPhone:
 4. **No one has recorded Platinum running on Dust, and iPhone speed is an estimate.** Compatibility, sustained speed and heat are the biggest unknowns. Section 7 produces the first real evidence. (Unknown.)
 5. **A full phone stops the game from starting,** with the raw text "The quota has been exceeded." The app also never checks whether iOS granted persistent storage. (Bug 6, observed with fault injection.)
 
-The most severe bug overall isn't a Platinum issue: HeartGold/SoulSilver, Black/White and Black 2/White 2 can't read or write their saves (bug 3). The fix is one line.
+The most severe bug overall isn't a Platinum issue: HeartGold/SoulSilver, Black/White and Black 2/White 2 can't read or write their saves (bug 3). The fix is one line. *Fixed in `9c49a42`.*
 
 ---
 
@@ -147,9 +147,11 @@ Severity levels:
 
 **For Platinum:** the 512 KB save write is small. The ~5 MB resume point is the write most likely to hit a quota limit. With (a), both fail together and the older matching pair stays.
 
-### Bug 3 — Critical for HG/SS, B/W and B2/W2 (Platinum is unaffected): infrared cartridges can't reach their saves
+### Bug 3 — Fixed in `9c49a42` (was Critical for HG/SS, B/W and B2/W2; Platinum is unaffected): infrared cartridges can't reach their saves
 
-**Observed** at chip level. The behaviour in the games themselves is inferred.
+**Fixed** in `9c49a42`: the core now turns on Dust's IR handling for game codes starting with "I". Diagnosis, chip trace and the handling of older resume points: DECISIONS.md §5, item 8.
+
+**Observed** at chip level. Then reported on an iPhone with Black 2 (see "Observed effect" below).
 
 **Steps:**
 1. Build a 512 KB Dust `Flash` holding "POKESAVE" at `0x100`, configured as `neutro-core` does with `has_ir = false`.
@@ -172,10 +174,17 @@ Severity levels:
 - [GBATEK](https://problemkaputt.de/gbatek.htm) ("DS Cartridge Backup") says IR cartridges share the SPI bus, and FLASH access needs the `00h` prefix.
 - The affected game codes are HeartGold `IPK*`, SoulSilver `IPG*`, Black/White `IRB*`/`IRA*`, and Black 2/White 2 `IRE*`/`IRD*`. They are in `dust/game_db.json` as FLASH 512 KB.
 
-**Likely effect (inferred):**
-- The game sees an empty chip and offers only a new game.
-- Its save writes never land, because `00h` isn't a FLASH command.
-- Imported saves aren't damaged, because writes never reach them.
+**Predicted effect (wrong):** the game sees an empty chip and offers only a new game.
+
+**Observed effect** (reported on an iPhone 14 Pro, Black 2 `IREO`, a 512 KB melonDS save imported): the game stops at boot on "The save data could not be accessed. Please turn the power off and reinsert the Game Card." A new cartridge's chip reads `FFh` everywhere too, so "empty" alone doesn't stop a game. With IR off, the status register also answers `FFh`, which means busy forever, and the IR ID answers `FFh` instead of `AAh`. The boot check fails on one of those (inferred; the game itself wasn't traced, no ROM was available).
+- Save writes never land, because `00h` isn't a FLASH command (observed).
+- Imported saves aren't damaged (observed at chip level: nothing can set the write-enable latch, so the buffer stays unchanged).
+- The resume point stored after the error screen resumed onto the error on every later start. The fix sets such resume points aside for IR games.
+
+**Other cartridge types melonDS treats specially, not changed** (not needed for IR saves):
+- "I" codes whose second letter is before "P" (Active Health `IA8P`, Walk with Me `IMW*`): melonDS calls them IR version 1 but routes save commands the same way, so this fix covers them. Untested with the games.
+- Learn with Pokémon: Typing Adventure (`UZP*`): melonDS routes its SPI bus to a Bluetooth keyboard transceiver instead of a save chip (`CartRetailBT`, which answers `00h` and stores nothing). Neutroemu gives it the database's 64 KB EEPROM. Untested; the keyboard can't work either way.
+- NAND cartridges: still unsupported (section 3).
 
 **Cause:** a regression against upstream, introduced in `make_spi`.
 
@@ -663,6 +672,8 @@ Fast-forward lag (bug 9) is a real annoyance, but it loses nothing, so it waits.
 - A PR description listing what was run and the results.
 
 ### Brief 2: Let IR cartridges save
+
+*Done in `9c49a42`* (see bug 3).
 
 **Problem and evidence:** bug 3.
 - `core/src/lib.rs:294` builds every FLASH chip with `has_ir = false`.
