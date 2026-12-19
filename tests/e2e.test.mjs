@@ -646,6 +646,19 @@ test('an IR cartridge (Pokémon HG/SS, B/W, B2/W2) reads an imported 512 KB save
   const sav = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'neutro-ir-')), 'out.sav');
   await dl.saveAs(sav);
   assert.ok(fs.readFileSync(sav).equals(irSave(42)), 'exported .sav: 512 KB, the imported bytes plus the new counter');
+
+  // The save chip log of that last run: cold boot, the IR chip check, then the save read through
+  // the IR pass-through (see core/src/spi_log.rs).
+  await again.page.waitForFunction(() => !document.getElementById('sheet').open);
+  await again.page.click('.game .more');
+  await again.page.click('#sheet .row:has-text("Export save chip log")');
+  const [dl2] = await Promise.all([again.page.waitForEvent('download'), again.page.click('#sheet .row:has-text("Save to Files")')]);
+  const log = path.join(path.dirname(sav), 'log.txt');
+  await dl2.saveAs(log);
+  const text = fs.readFileSync(log, 'utf8');
+  const fnv = irSave(42).reduce((h, b) => Math.imul(h ^ b, 0x01000193) >>> 0, 0x811c9dc5).toString(16).toUpperCase().padStart(8, '0');
+  for (const s of ['game code INXT', 'cold boot', `save 524288 bytes fnv1a ${fnv} ir true`, 'ARM9 sent 08 00 n=2 reply 00 AA', 'ARM9 sent 00 03 00 01 00 00 00 00 .. n=13 reply 00 FF FF FF FF 4E 58 54 43 2A'])
+    assert.ok(text.includes(s), `${s} in the log:\n${text}`);
   assert.deepEqual([...errors, ...again.errors], []);
 }));
 
@@ -707,6 +720,11 @@ test('a resume point from before the IR fix still resumes a game that isn’t IR
   await untilPlaying(page);
   assert.equal(await page.textContent('#toast'), 'Resumed where you left off');
   assert.deepEqual(await counterBits(page), [false, true, false, false]);
+  await menu(page, 'Exit to library');
+  await page.waitForSelector('#library:not([hidden]) .game');
+  await page.click('.game .more');
+  await page.waitForSelector('#sheet .row:has-text("Export save file")');
+  assert.equal(await page.locator('#sheet .row:has-text("Export save chip log")').count(), 0, 'no save chip log for other games');
   assert.deepEqual(errors, []);
 }));
 

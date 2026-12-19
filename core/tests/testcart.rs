@@ -187,3 +187,24 @@ fn ir_cart_reads_and_writes_its_flash_save_through_the_ir_chip() {
     let core = boot_cart("testcart-ir.nds", Some(core.save().to_vec()), None);
     assert!(!counter_bit(&core, 0) && counter_bit(&core, 1) && counter_bit(&core, 3), "42 after a restart");
 }
+
+#[test]
+fn save_chip_log_shows_the_ir_cart_talking_to_its_chip() {
+    let mut save = vec![0xFF; 0x8_0000];
+    save[0x100..0x108].copy_from_slice(b"NXTC\x29\0\0\0");
+    let data = rom("testcart-ir.nds");
+    let mut buf = rom_buffer(data.len());
+    buf[..data.len()].copy_from_slice(&data);
+    let files = Files { rom: buf, save: Some(save.clone()), save_type: None, bios7: None, bios9: None, firmware: None };
+    let mut core = Core::new(files).unwrap();
+    assert!(core.spi_log_text().is_none() && core.emu.ds_slot.spi_trace.is_none(), "off unless started");
+    core.start_spi_log();
+    run(&mut core, 30);
+    let log = core.spi_log_text().unwrap();
+    let has = |s: &str| assert!(log.contains(s), "{s:?} not in:\n{log}");
+    has(&format!("save 524288 bytes fnv1a {:08X} ir true\n", neutro_core::spi_log::fnv1a(&save)));
+    has("ARM9 sent 08 00 n=2 reply 00 AA"); // IR chip ID
+    has("ARM9 sent 00 05 00 n=3 reply 00 FF 00"); // FLASH status through the pass-through: idle
+    // The save read at 0x100: IR 00h, FLASH 03h + address, then the data ("NXTC", counter 41).
+    has("ARM9 sent 00 03 00 01 00 00 00 00 .. n=13 reply 00 FF FF FF FF 4E 58 54 43 29 00 00 00 sum5=166 ctl=A000");
+}

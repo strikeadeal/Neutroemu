@@ -94,7 +94,18 @@ pub struct DsSlot {
     rom_busy: bool,
     spi_last_hold: bool,
     spi_data_out: u8,
+    /// Neutroemu addition: when `Some`, every AUXSPICNT/AUXSPIDATA write and slot owner change
+    /// is appended here (`spi_trace_*` encoding), for the app's save chip log.
+    #[savestate(skip)]
+    pub spi_trace: Option<Vec<u32>>,
 }
+
+/// Neutroemu addition: `DsSlot::spi_trace` entries. Bits 28..: kind; bit 24: the ARM7 owns the
+/// slot. Control: bits 0-15 the value written. Data: bits 0-7 the reply, 8-15 the byte sent,
+/// bit 16 last, bit 17 first, bit 18 dropped (written while busy). Owner: bit 0 ARM7.
+pub const SPI_TRACE_CONTROL: u32 = 1 << 28;
+pub const SPI_TRACE_DATA: u32 = 2 << 28;
+pub const SPI_TRACE_OWNER: u32 = 3 << 28;
 
 impl DsSlot {
     pub(crate) fn new(
@@ -135,6 +146,7 @@ impl DsSlot {
             rom_busy: false,
             spi_last_hold: false,
             spi_data_out: 0,
+            spi_trace: None,
         }
     }
 
@@ -146,6 +158,9 @@ impl DsSlot {
     #[inline]
     pub fn write_spi_control(&mut self, value: AuxSpiControl) {
         // TODO: What happens if AUXSPICNT is changed while busy?
+        if let Some(t) = &mut self.spi_trace {
+            t.push(SPI_TRACE_CONTROL | (self.arm7_access as u32) << 24 | value.0 as u32);
+        }
         self.spi_control.0 = (self.spi_control.0 & 0x0080) | (value.0 & 0xE043);
     }
 
@@ -344,12 +359,25 @@ impl DsSlot {
     ) {
         if self.spi_control.spi_busy() {
             // TODO: What's supposed to happen if AUXSPIDATA is written while busy?
+            if let Some(t) = &mut self.spi_trace {
+                t.push(SPI_TRACE_DATA | (self.arm7_access as u32) << 24 | 1 << 18 | (value as u32) << 8);
+            }
             return;
         }
         let first = !self.spi_last_hold;
         self.spi_last_hold = self.spi_control.spi_hold();
         let last = !self.spi_last_hold;
         self.spi_data_out = self.spi.write_data(value, first, last);
+        if let Some(t) = &mut self.spi_trace {
+            t.push(
+                SPI_TRACE_DATA
+                    | (self.arm7_access as u32) << 24
+                    | (first as u32) << 17
+                    | (last as u32) << 16
+                    | (value as u32) << 8
+                    | self.spi_data_out as u32,
+            );
+        }
         // 8 bits at 33 / (8 << baud_rate) MHz (each bit takes 8 << baud_rate cycles to be
         // transferred)
         let byte_delay_cycles = Timestamp(64 << self.spi_control.spi_baud_rate());
@@ -383,6 +411,11 @@ impl DsSlot {
 
     #[inline]
     pub(crate) fn update_access(&mut self, arm7_access: bool) {
+        if let Some(t) = &mut self.spi_trace {
+            if arm7_access != self.arm7_access {
+                t.push(SPI_TRACE_OWNER | arm7_access as u32);
+            }
+        }
         self.arm7_access = arm7_access;
         self.arm9_access = !arm7_access;
     }

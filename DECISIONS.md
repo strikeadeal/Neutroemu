@@ -96,7 +96,7 @@ isolation, the COOP/COEP workaround and its iOS risk.
 
 ## 2. How Neutroemu builds on Dust
 
-**Call: vendor Dust's emulator crates unchanged (bar four marked patches) and write a small
+**Call: vendor Dust's emulator crates unchanged (bar five marked patches) and write a small
 Rust crate of our own around them; don't use Dust's web frontend.**
 
 - `dust/` is a squashed `git subtree` of kelpsyberry/dust at `76d79f2` (2025-12-17), with its
@@ -120,7 +120,7 @@ Alternatives considered:
 - *Forking Dust on GitHub instead of a subtree.* A fork is a second repository to keep in step;
   the subtree keeps everything in one repo that builds from a plain clone.
 
-### The four patches to Dust
+### The five patches to Dust
 
 All marked `Neutroemu patch` / `Neutroemu addition` in the source; `git diff c7776a4 d3490c4 --
 dust` shows them in full.
@@ -131,12 +131,13 @@ dust` shows them in full.
 | `core/src/cpu/arm7/bus/fallback.rs` | ARM7 sleep mode approximated as halt instead of `todo!()` | Games sleep when the lid closes; the panic crashed them |
 | `core/src/ds_slot/rom/normal.rs` | Direct boot treats an all-zero or `E7FFDEFF` secure area as already decrypted | devkitPro homebrew has one; Dust refused to start it without a BIOS |
 | `core/src/emu/input.rs` | `set_lid_closed`: drives the hinge bit and raises the lid-opened interrupt | Dust had no lid API |
+| `core/src/ds_slot.rs` | `spi_trace`: optional record of AUXSPI writes and slot owner changes | The save chip log for IR games (section 5, item 8); temporary |
 
 ### Updating Dust
 
 ```sh
 git subtree pull --prefix dust https://github.com/kelpsyberry/dust main --squash
-# Resolve conflicts in the four patched files (search for "Neutroemu").
+# Resolve conflicts in the five patched files (search for "Neutroemu").
 # Set rust-toolchain.toml to a nightly from around the new upstream commit date.
 cargo test --release --manifest-path core/Cargo.toml   # core + test cartridge
 scripts/build.sh && npm test && npm run bench           # app tests and speed
@@ -315,6 +316,32 @@ IndexedDB (`kv`) and only passed into the emulator.
 
    Tests: `core/tests/ir_save.rs` (fails on the old core), the IR testcart (`INXT`) in
    `core/tests/testcart.rs` and in three e2e tests. See VERIFICATION.md.
+
+   *Follow-up: past the error, but no CONTINUE.* On the phone, Black 2 now boots to its menu
+   with NEW GAME and no CONTINUE. The player's melonDS file checks out as a valid B2/W2 save
+   (footer CRC-16 at `0x25FA2` and the trainer block's CRC match, per PKHeX's layout), so the
+   save isn't the problem. Checked and ruled out, from source:
+   - *The SDK's IR save routine.* The decompiled NitroSDK (`ntrtwl/NitroSDK`, as used by
+     `pret/pokeheartgold`) has an `IRC_SUPPORT` build of `CARDi_CommArray` for the backup type
+     HG/SS asks for (`CARD_BACKUP_TYPE_FLASH_4MBITS_EX`, vendor `0xFF`): one `00h` per
+     command, then the FLASH command, the last byte with chip-select hold cleared, then
+     AUXSPICNT `0000`. `CARD_IdentifyBackup` is an identify request plus a 1-byte read at 0: no
+     JEDEC ID read (so the `00`s Dust returns for `9Fh` don't matter there). HG/SS's ARM9 IR
+     library (`libirc`) also ends every transfer with a hold-cleared byte. Dust handles all of
+     that the way melonDS does; the IR testcart does the same.
+   - *The app.* "Import save file" writes the file and deletes the resume point, so the rule
+     that promotes a newer resume point's save can't replace it afterwards. The 512 KB file
+     resolves to FLASH 512 KB and reaches the chip byte for byte.
+   - Not ruled out: anything Black 2 (TWL-SDK, DSi-enhanced) does differently from that SDK,
+     and anything outside the save chip.
+
+   So the next step needs the real game, which only the player has. **Save chip log
+   (diagnostic, temporary):** for "I" games the core records every AUXSPICNT/AUXSPIDATA write
+   (a fifth Dust patch, `DsSlot::spi_trace`, off unless started) and `core/src/spi_log.rs`
+   folds it into one line per transfer: CPU, first bytes sent, length, first replies, a sum of
+   the data, and a checksum of the save the chip was given. It's stored at each pause and
+   exported from the game's options ("Export save chip log"). Other games don't start it and
+   don't show the row. Remove it, the patch and the row once Black 2 is confirmed.
 
 Storage facts that shape this (from WebKit's published policy, not measured here): a Home
 Screen web app has its own storage, separate from Safari's, and isn't subject to Safari's

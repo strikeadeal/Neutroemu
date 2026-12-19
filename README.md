@@ -17,7 +17,7 @@ No games, BIOS or firmware are included, downloaded or uploaded.
 All emulation is Dust's work: CPUs, graphics (2D and 3D), sound, cartridge and save chips,
 touchscreen, real-time clock and the built-in BIOS replacement. Dust is licensed under the GNU
 GPL v3. Its source is vendored unchanged in [`dust/`](dust/) with its `LICENSE` and `README`,
-apart from four small patches listed in [DECISIONS.md](DECISIONS.md#2-how-neutroemu-builds-on-dust).
+apart from five small patches listed in [DECISIONS.md](DECISIONS.md#2-how-neutroemu-builds-on-dust).
 
 - Upstream: kelpsyberry/dust, commit `76d79f25e4ea3ce355c4ac868f5ac9a233e64b89` (2025-12-17).
 - Pulling newer Dust: see [DECISIONS.md § Updating Dust](DECISIONS.md#updating-dust).

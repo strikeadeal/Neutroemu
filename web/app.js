@@ -596,6 +596,8 @@ function gameOptions(g) {
       row('Export save file', '.sav, works with other DS emulators', () => exportSave(g)),
       row('Import save file', '.sav or .dsv; your current save is backed up first', () => importSave(g)),
       row('Earlier saves', 'Automatic copies kept before each change', () => earlierSaves(g)),
+      // ponytail: diagnostic for IR cartridges (Pokémon), see core/src/spi_log.rs; remove with it.
+      (g.codeNum & 0xff) === 0x49 && row('Export save chip log', 'What the game sent its save chip last time it ran', () => exportSpiLog(g)),
     ),
     group(
       h('div', { class: 'row' }, h('span', { class: 'grow' }, 'Save type', h('small', {}, 'Leave on Automatic unless the game says it can’t save')), typeSel),
@@ -616,6 +618,12 @@ async function exportSave(g) {
   const s = await db.get('saves', g.id);
   if (!s) return toast('This game has no save yet.');
   offerFile(new Blob([s.data]), `${g.name.replace(/[\\/:*?"<>|]/g, '')}.sav`, 'Export save', `Saved ${fmtDate(s.updatedAt)}, ${fmtSize(s.data.length)}.`);
+}
+
+async function exportSpiLog(g) {
+  const t = await db.get('kv', `spilog:${g.id}`);
+  if (!t) return toast('No log yet: start the game, wait for its title menu, then come back here.', 6000);
+  offerFile(new Blob([t], { type: 'text/plain' }), `${g.name.replace(/[\\/:*?"<>|]/g, '')} save chip log.txt`, 'Export save chip log', 'The commands the game sent its save chip, with the first few bytes of each reply. No game data.');
 }
 
 async function importSave(g) {
