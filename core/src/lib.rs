@@ -132,7 +132,10 @@ impl Core {
         let mut b = emu::Builder::new(
             firmware,
             Some(Box::new(f.rom)),
-            make_spi(save_type, f.save),
+            // IR cartridges (game code "I…": Pokémon HG/SS, B/W, B2/W2) send every save command
+            // behind a 00h prefix; Dust's FLASH device handles that when told. Same rule as Dust's
+            // own frontends and melonDS.
+            make_spi(save_type, f.save, game_code as u8 == b'I'),
             Box::new(AudioSink(audio.clone())),
             Some(Box::new(Mic { blowing: blowing.clone(), seed: 1 })),
             Box::new(rtc::Backend(clock.clone())),
@@ -270,7 +273,7 @@ fn resolve_save_type(game_code: u32, existing: Option<&[u8]>) -> SaveType {
         .unwrap_or(SaveType::None)
 }
 
-fn make_spi(save_type: SaveType, save: Option<Vec<u8>>) -> Spi {
+fn make_spi(save_type: SaveType, save: Option<Vec<u8>>, has_ir: bool) -> Spi {
     let Some(len) = save_type.len() else {
         return ds_slot::spi::Empty::new().into();
     };
@@ -291,7 +294,7 @@ fn make_spi(save_type: SaveType, save: Option<Vec<u8>>) -> Spi {
             EepromFram::new(contents, None).expect("size checked").into()
         }
         SaveType::Flash2m | SaveType::Flash4m | SaveType::Flash8m => {
-            SaveFlash::new(contents, [0; 20], false).expect("size checked").into()
+            SaveFlash::new(contents, [0; 20], has_ir).expect("size checked").into()
         }
         // Dust doesn't emulate NAND saves; resolve_save_type never returns them (see gamedb).
         SaveType::None => ds_slot::spi::Empty::new().into(),

@@ -425,6 +425,7 @@ async function play(g, { fresh = false } = {}) {
     if (r.dbType === -2) toast('This game uses a NAND save chip, which the emulator doesn’t support yet: it won’t save in-game. Use savestates.', 8000);
     else if (r.saveType === 0 && r.dbType === -1 && g.code !== '####') toast('Saving is off: this game isn’t in the save database. Choose its save type in the game’s options.', 8000);
     if (r.resumed) toast('Resumed where you left off');
+    if (r.irBefore) toast('Started from your in-game save: the resume point was made before this update fixed saving in this game.', 6000);
     if (actx?.state === 'running') resumePlay();
     else pauseOverlay('Ready', 'Tap to start');
   } catch (e) {

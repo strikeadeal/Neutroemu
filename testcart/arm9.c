@@ -6,8 +6,12 @@
  *   row y=8:  12 key boxes  A B SELECT START RIGHT LEFT UP DOWN R L X Y  (white = held)
  *   row y=32: 16 boxes, the save counter in binary, bit 0 leftmost       (green = 1)
  *   row y=56: lid closed (red), pen down (blue), save loaded at boot (green)
+ *             IR build only: IR chip check at boot (green = passed, red = failed)
  *   a yellow 7x7 marker at the touch position.
- * Pressing A increments the counter and writes it to a 64 KB EEPROM save. */
+ * Pressing A increments the counter and writes it to a 64 KB EEPROM save.
+ * The IR build (game code "INXT") does what Pokémon HG/SS and B/W do instead: its 512 KB FLASH
+ * save sits behind an infrared chip, so every FLASH command goes out behind 00h. Its counter is
+ * at 0x100. */
 #include "common.h"
 
 #define DISPCNT_A R32(0x04000000)
@@ -48,6 +52,41 @@ static uint8_t spi(uint8_t v, int last) {
 }
 static void spi_begin(void) { AUXSPICNT = 0xA040; }
 
+#ifdef IR
+#define SAVE_AT 0x100
+/* A FLASH command, sent through the IR chip's pass-through command 00h. */
+static void flash_cmd(uint8_t c, int last) { spi_begin(); spi(0x00, 0); spi(c, last); }
+static void flash_addr(uint32_t a) { spi(a >> 16, 0); spi(a >> 8, 0); spi(a & 0xFF, 0); }
+static int flash_busy(void) { flash_cmd(0x05, 0); return spi(0, 1) & 1; }
+/* Waits for write-in-progress to clear, giving up like a game's save library would. */
+static int flash_wait(void) {
+    for (int i = 0; i < 100000; i++)
+        if (!flash_busy()) return 1;
+    return 0;
+}
+
+static void save_read(uint32_t addr, uint8_t *buf, int n) {
+    flash_cmd(0x03, 0); flash_addr(addr);
+    for (int i = 0; i < n; i++) buf[i] = spi(0, i == n - 1);
+}
+
+static void save_write(uint32_t addr, const uint8_t *buf, int n) {
+    flash_cmd(0x06, 1); /* write enable */
+    flash_cmd(0x0A, 0); flash_addr(addr); /* page write */
+    for (int i = 0; i < n; i++) spi(buf[i], i == n - 1);
+    flash_wait();
+}
+
+/* The IR chip answers AAh to command 08h, and the FLASH chip behind it isn't busy. */
+static int ir_check(void) {
+    spi_begin(); spi(0x08, 0);
+    return spi(0, 1) == 0xAA && flash_wait();
+}
+#else
+#define SAVE_AT 0
+#define save_read eeprom_read
+#define save_write eeprom_write
+
 static void eeprom_read(uint16_t addr, uint8_t *buf, int n) {
     spi_begin();
     spi(0x03, 0); spi(addr >> 8, 0); spi(addr & 0xFF, 0);
@@ -64,6 +103,7 @@ static void eeprom_write(uint16_t addr, const uint8_t *buf, int n) {
         if (!(spi(0, 1) & 1)) break;
     }
 }
+#endif
 
 static struct { int16_t x, y, dx, dy, z; uint16_t c; } t[TRIS];
 static uint32_t seed = 12345;
@@ -114,7 +154,10 @@ int main(void) {
     }
 
     uint8_t save[8];
-    eeprom_read(0, save, 8);
+#ifdef IR
+    rect(68, 56, 16, 16, ir_check() ? 0x03E0 : 0x001F);
+#endif
+    save_read(SAVE_AT, save, 8);
     int loaded = save[0] == 'N' && save[1] == 'X' && save[2] == 'T' && save[3] == 'C';
     uint32_t counter = loaded ? save[4] | save[5] << 8 | save[6] << 16 | (uint32_t)save[7] << 24 : 0;
     int prev_a = 1, mx = -100, my = -100;
@@ -129,7 +172,7 @@ int main(void) {
             counter++;
             save[0] = 'N'; save[1] = 'X'; save[2] = 'T'; save[3] = 'C';
             save[4] = counter; save[5] = counter >> 8; save[6] = counter >> 16; save[7] = counter >> 24;
-            eeprom_write(0, save, 8);
+            save_write(SAVE_AT, save, 8);
         }
         prev_a = a;
 
