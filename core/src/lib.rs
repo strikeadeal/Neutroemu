@@ -9,6 +9,7 @@
 pub mod gamedb;
 pub mod render3d;
 pub mod rtc;
+pub mod spi_log;
 
 use dust_core::{
     audio,
@@ -79,6 +80,7 @@ pub struct Core {
     keys: u32,
     touching: bool,
     scratch: Vec<u8>,
+    spi_log: Option<spi_log::SpiLog>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -161,11 +163,33 @@ impl Core {
             Err(emu::BuildError::RomNeedsDecryptionButNoBiosProvided) => return Err(LoadError::NeedsBios),
             Err(_) => return Err(LoadError::InvalidRomSize),
         };
-        Ok(Core { emu, audio, clock, blowing, keys: 0, touching: false, scratch: Vec::new() })
+        Ok(Core { emu, audio, clock, blowing, keys: 0, touching: false, scratch: Vec::new(), spi_log: None })
     }
 
     pub fn run_frame(&mut self) -> bool {
-        matches!(self.emu.run(), emu::RunOutput::FrameFinished)
+        let done = matches!(self.emu.run(), emu::RunOutput::FrameFinished);
+        if let (Some(log), Some(t)) = (&mut self.spi_log, &mut self.emu.ds_slot.spi_trace) {
+            log.feed(t.drain(..));
+        }
+        done
+    }
+
+    /// Starts the save chip log (`spi_log.rs`): from now on every transfer with the cartridge's
+    /// save chip is summarised. Off unless asked for; it changes nothing the game sees.
+    pub fn start_spi_log(&mut self) {
+        let save = self.emu.ds_slot.spi.contents();
+        let header = format!(
+            "save {} bytes fnv1a {:08X} ir {}\n",
+            save.len(),
+            spi_log::fnv1a(save),
+            matches!(&self.emu.ds_slot.spi, Spi::Flash(f) if f.has_ir()),
+        );
+        self.spi_log = Some(spi_log::SpiLog::new(&header));
+        self.emu.ds_slot.spi_trace = Some(Vec::new());
+    }
+
+    pub fn spi_log_text(&self) -> Option<String> {
+        self.spi_log.as_ref().map(|l| l.text())
     }
 
     /// 256x384 RGBA8 (top screen first).
@@ -492,4 +516,21 @@ pub unsafe extern "C" fn nx_state_load(ptr: *mut u8, len: usize) -> i32 {
 #[no_mangle]
 pub extern "C" fn nx_save_type() -> i32 {
     SaveType::from_len(core().save().len()).map_or(0, |t| t as i32)
+}
+
+/// Starts the save chip log (`spi_log.rs`).
+#[no_mangle]
+pub extern "C" fn nx_spi_log_start() {
+    core().start_spi_log();
+}
+
+/// Writes the save chip log (UTF-8) to the buffer `nx_state_ptr` points at (valid until the next
+/// call); returns its length, 0 if the log wasn't started.
+#[no_mangle]
+pub extern "C" fn nx_spi_log_text() -> usize {
+    let c = core();
+    let text = c.spi_log_text().unwrap_or_default();
+    c.scratch.clear();
+    c.scratch.extend_from_slice(text.as_bytes());
+    c.scratch.len()
 }

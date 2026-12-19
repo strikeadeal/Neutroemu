@@ -53,9 +53,19 @@ If step 3 still shows the error: ⋯ → Restart from the beginning once. If tha
 note the version in Settings; the cause would then be something the IR test cartridge doesn't
 exercise.
 
+**If the title menu has no CONTINUE** (seen after the first fix): don't pick NEW GAME and don't
+save. Then:
+
+1. Update the app (step 1).
+2. Black 2 → ⋯ → **Restart from the beginning**. Wait on the title menu for 10 seconds.
+3. ⋯ menu → Exit to library. Black 2 → ⋯ → **Export save chip log** → Save to Files.
+4. Send that `.txt` file. It lists what the game sent its save chip and the first few bytes of
+   each reply, plus a checksum of the save it was given; no game data. It shows whether Black 2
+   reads your save, where from, and what the emulator answered.
+
 ## Checked here, automatically
 
-Every push runs these (`.github/workflows/deploy.yml`); they also ran here. 14 Rust tests, 28
+Every push runs these (`.github/workflows/deploy.yml`); they also ran here. 15 Rust tests, 28
 unit tests and 19 end-to-end tests pass.
 
 **End-to-end, WebKit 26.6 with iPhone 13 emulation, site served under `/Neutroemu/`**
@@ -74,9 +84,9 @@ unit tests and 19 end-to-end tests pass.
 | Export and import | Whole-library backup file downloads and restores; closing the backup sheet without saving the file keeps the backup reminder; per-game `.sav` is the raw 8 KB EEPROM image and imports back |
 | Restore during a game | Restoring from the game's menu leaves the game first, so the restored save stays after leaving and is what the game loads; the replaced save is kept under Earlier saves; the same on a new install, where adding the game starts it |
 | Failed save write | With save writes failing (injected in a copy of the site), the game saves, the failure is reported, the app is switched away from and closed; on relaunch the progress comes back from the resume point and is stored |
-| IR cartridge saves | The IR test cart (game code `INXT`, like Pokémon HG/SS, B/W, B2/W2) with an imported 512 KB `.sav` (counter 41 at `0x100`): its IR chip check passes, it reads 41, saves 42 through the `00h` prefix; after closing the app and starting from the in-game save alone it reads 42; the exported `.sav` is the imported file with only the counter changed |
+| IR cartridge saves | The IR test cart (game code `INXT`, like Pokémon HG/SS, B/W, B2/W2) with an imported 512 KB `.sav` (counter 41 at `0x100`): its IR chip check passes, it reads 41, saves 42 through the `00h` prefix; after closing the app and starting from the in-game save alone it reads 42; the exported `.sav` is the imported file with only the counter changed; "Export save chip log" gives a log of that run with the IR check, the read at `0x100` and the save's checksum |
 | IR resume point from before the fix | The cart run once the way the old core ran it (IR off) fails its check and doesn't see its save; its resume point, without the new `ir` mark, is set aside on the next start with an explanation; the game reads the imported save (41) and saves again; the stored save was byte-identical to the imported file throughout |
-| Non-IR resume point from before the fix | A resume point without the `ir` mark still resumes a game that isn't IR |
+| Non-IR resume point from before the fix | A resume point without the `ir` mark still resumes a game that isn't IR; other games' options have no save chip log row |
 | Quick taps | A press and release sent back to back, before the next frame, still reach the game: five instant taps count five |
 | Fast-forward | On the stress cart at 6×, the worker answers a message in under 30 ms (median; it was about 50-90 ms) while running faster than real time; turning fast-forward on and off adds no audio underrun |
 | Menu during a slow write | With resume-point writes delayed 1.5 s (injected), the menu still opens at once; Resume keeps emulation stopped until the write lands, then runs |
@@ -98,7 +108,8 @@ embedded save, rejection of bad savestates, audio at 32,768 Hz, save-type databa
 IR cartridges: with Black 2's game code, the IR ID (`AAh`), the status register, and a read and
 write at `0x100` through the `00h` prefix that lands in the save buffer; with a non-IR code,
 plain FLASH commands work and prefixed ones answer `FFh`, as before; the IR test cart reads and
-writes its 512 KB save across a restart.
+writes its 512 KB save across a restart, and its save chip log shows the IR check, the status
+read and the save read with the right bytes (the log is off until started).
 
 **Unit** (`tests/unit.test.mjs`): d-pad and face-button geometry, multi-touch and sliding, the
 stylus, controller mapping and remapping, layouts for five iPhone sizes in both orientations

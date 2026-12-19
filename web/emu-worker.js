@@ -129,6 +129,13 @@ async function load({ id, saveType, resume, bios, code }) {
       return { ...(await load({ id, saveType, resume: false, bios, code })), irBefore };
     }
   }
+  // Save chip log for IR cartridges (see core/src/spi_log.rs): exported from the game's options.
+  // ponytail: diagnostic until Black 2's save is confirmed working on a phone; remove after.
+  if ((code & 0xff) === 0x49) {
+    x.nx_spi_log_start();
+    const name = String.fromCharCode(...[0, 8, 16, 24].map((s) => (code >>> s) & 0xff));
+    game.logHead = `Neutroemu save chip log v1\ngame code ${name}, app ${self.CORE_VERSION}, ${resumed ? 'resumed from the resume point' : 'cold boot'}, ${new Date().toISOString()}\n`;
+  }
   setupScreens();
   draw();
   return { saveType: x.nx_save_type(), dbType: x.nx_db_lookup(code >>> 0), resumed };
@@ -265,6 +272,10 @@ async function saveState(slot) {
   // `ir`: made by a core that routes IR cartridges' save commands (see load).
   await db.put('states', { data, thumb, createdAt: Date.now(), coreVersion: game.coreVersion, gen: saveGen, ir: true }, [game.id, slot]);
   await db.put('kv', x.nx_clock_offset(), `clock:${game.id}`);
+  if (game.logHead) {
+    const n = x.nx_spi_log_text();
+    await db.put('kv', game.logHead + new TextDecoder().decode(new Uint8Array(mem(), x.nx_state_ptr(), n)), `spilog:${game.id}`);
+  }
 }
 
 async function crashed(e) {
